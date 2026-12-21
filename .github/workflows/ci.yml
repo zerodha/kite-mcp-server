@@ -7,10 +7,33 @@ on:
     branches: [ master, develop ]
 
 jobs:
+  mcp-app:
+    # Playwright 1.58.2 supports Ubuntu 24.04; ubuntu-latest uses 26.04.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mcp/ui
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: mcp/ui/package-lock.json
+    - run: npm ci
+    - run: npm run build
+    - name: Check committed UI bundle
+      run: git diff --exit-code -- app.html
+    - run: npm test
+    - run: npx playwright install --with-deps chromium
+    - run: npm run test:browser
+
   test:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        submodules: recursive
     
     - name: Install Nix
       uses: cachix/install-nix-action@v27
@@ -20,8 +43,17 @@ jobs:
     - name: Setup Nix environment
       run: nix develop --command echo "Nix environment ready"
     
+    - name: Generate docs
+      run: nix develop --command just generate
+    
     - name: Run tests
       run: nix develop --command just test
+
+    - name: Check Go vulnerabilities
+      run: nix develop --command just security
+    
+    - name: Run build
+      run: nix develop --command just build
     
     - name: Run linting
       run: nix develop --command just lint

@@ -4,114 +4,93 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	kiteconnect "github.com/zerodha/gokiteconnect/v4"
 	"github.com/zerodha/kite-mcp-server/kc"
 )
 
-// Context key for session type
-type contextKey string
-
-const (
-	sessionTypeKey contextKey = "session_type"
-)
-
-// Session type constants
-const (
-	SessionTypeSSE     = "sse"
-	SessionTypeMCP     = "mcp"
-	SessionTypeStdio   = "stdio"
-	SessionTypeUnknown = "unknown"
-)
-
-// WithSessionType adds session type to context
-func WithSessionType(ctx context.Context, sessionType string) context.Context {
-	return context.WithValue(ctx, sessionTypeKey, sessionType)
-}
-
-// SessionTypeFromContext extracts session type from context
-func SessionTypeFromContext(ctx context.Context) string {
-	if sessionType, ok := ctx.Value(sessionTypeKey).(string); ok {
-		return sessionType
-	}
-	return SessionTypeUnknown // default fallback for undetermined sessions
-}
-
-// ToolHandler provides common functionality for all MCP tools
-type ToolHandler struct {
+// BaseToolHandler provides common functionality for all MCP tools
+type BaseToolHandler struct {
 	manager *kc.Manager
 }
 
 // NewToolHandler creates a new tool handler with the given manager
-func NewToolHandler(manager *kc.Manager) *ToolHandler {
-	return &ToolHandler{manager: manager}
+func NewToolHandler(manager *kc.Manager) *BaseToolHandler {
+	return &BaseToolHandler{manager: manager}
 }
 
-// trackToolCall increments the daily tool usage counter with optional context for session type
-func (h *ToolHandler) trackToolCall(ctx context.Context, toolName string) {
-	if h.manager.HasMetrics() {
-		sessionType := SessionTypeFromContext(ctx)
-		metricName := fmt.Sprintf("tool_calls_%s_%s", toolName, sessionType)
-		h.manager.IncrementDailyMetric(metricName)
+// GetSessionID extracts the current session ID from the request.
+// It prefers the OAuth middleware header and falls back to the MCP session ID.
+func GetSessionID(request *mcp.CallToolRequest) string {
+	if request == nil {
+		return ""
 	}
-}
-
-// trackToolError increments the daily tool error counter with error type and optional context for session type
-func (h *ToolHandler) trackToolError(ctx context.Context, toolName, errorType string) {
-	if h.manager.HasMetrics() {
-		sessionType := SessionTypeFromContext(ctx)
-		metricName := fmt.Sprintf("tool_errors_%s_%s_%s", toolName, errorType, sessionType)
-		h.manager.IncrementDailyMetric(metricName)
+	if request.Extra != nil && request.Extra.Header != nil {
+		if sessionID := request.Extra.Header.Get("X-Kite-Session-Id"); sessionID != "" {
+			return sessionID
+		}
 	}
+	if request.Session != nil {
+		return request.Session.ID()
+	}
+	return ""
 }
 
-// WithSession validates session and executes the provided function with a valid Kite session
-// This eliminates the TOCTOU race condition by consolidating session validation and usage
-func (h *ToolHandler) WithSession(ctx context.Context, toolName string, fn func(*kc.KiteSessionData) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
-	sess := server.ClientSessionFromContext(ctx)
-	sessionID := sess.SessionID()
+// WithKiteClient gets an authenticated Kite client and executes the provided function.
+// It handles authentication errors and provides clear instructions to the user.
+// The session ID is extracted from the X-Kite-Session-Id header set by OAuth middleware.
+func (h *BaseToolHandler) WithKiteClient(request *mcp.CallToolRequest, toolName string, fn func(client *kiteconnect.Client) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+	return h.WithKiteClientContext(context.Background(), request, toolName, fn)
+}
+
+func (h *BaseToolHandler) WithKiteClientContext(ctx context.Context, request *mcp.CallToolRequest, toolName string, fn func(client *kiteconnect.Client) (*mcp.CallToolResult, error)) (*mcp.CallToolResult, error) {
+	sessionID := GetSessionID(request)
 
 	h.manager.Logger.Debug("Tool request with session", "tool", toolName, "session_id", sessionID)
 
-	kiteSession, isNew, err := h.manager.GetOrCreateSession(sessionID)
+	client, err := h.manager.GetAuthenticatedClientContext(ctx, sessionID)
 	if err != nil {
-		h.manager.Logger.Error("Failed to establish session", "tool", toolName, "session_id", sessionID, "error", err)
-		h.trackToolError(ctx, toolName, "session_error")
-		return mcp.NewToolResultError("Failed to establish a session. Please try again."), nil
-	}
-
-	if isNew {
-		h.manager.Logger.Info("New session created, login required", "tool", toolName, "session_id", sessionID)
-		h.trackToolError(ctx, toolName, "auth_required")
-		return mcp.NewToolResultError("Please log in first using the login tool"), nil
+		h.manager.Logger.Warn("Failed to get authenticated Kite client", "tool", toolName, "session_id", sessionID, "error", err)
+		// Return the specific error message from GetAuthenticatedClient, which guides the user.
+		return NewToolResultError(err.Error()), nil
 	}
 
 	h.manager.Logger.Debug("Session validated successfully", "tool", toolName, "session_id", sessionID)
-	return fn(kiteSession)
+	switch toolName {
+	case "gtt_place", "gtt_modify", "gtt_delete", "alerts_create", "alerts_modify", "alerts_delete":
+		return auditOtherMutation(h.manager, ctx, request, toolName, func() (*mcp.CallToolResult, error) { return fn(client) })
+	}
+	return fn(client)
 }
 
-// MarshalResponse marshals data to JSON and returns an MCP text result
-func (h *ToolHandler) MarshalResponse(data interface{}, toolName string) (*mcp.CallToolResult, error) {
+// MarshalResponse preserves JSON text and also exposes an object structured result.
+func (h *BaseToolHandler) MarshalResponse(data interface{}, toolName string) (*mcp.CallToolResult, error) {
 	v, err := json.Marshal(data)
 	if err != nil {
 		h.manager.Logger.Error("Failed to marshal response", "tool", toolName, "error", err)
-		return mcp.NewToolResultError("Failed to process response data"), nil
+		return NewToolResultError("Failed to process response data"), nil
 	}
 
 	h.manager.Logger.Debug("Response marshaled successfully", "tool", toolName, "response_size", len(v))
-	return mcp.NewToolResultText(string(v)), nil
+	result := NewToolResultText(string(v))
+	result.StructuredContent = structuredJSON(v)
+	return result, nil
 }
 
 // HandleAPICall wraps common API call pattern with error handling and response marshalling
-func (h *ToolHandler) HandleAPICall(ctx context.Context, toolName string, apiCall func(*kc.KiteSessionData) (interface{}, error)) (*mcp.CallToolResult, error) {
-	return h.WithSession(ctx, toolName, func(session *kc.KiteSessionData) (*mcp.CallToolResult, error) {
-		data, err := apiCall(session)
+func (h *BaseToolHandler) HandleAPICall(request *mcp.CallToolRequest, toolName string, apiCall func(client *kiteconnect.Client) (interface{}, error)) (*mcp.CallToolResult, error) {
+	return h.HandleAPICallContext(context.Background(), request, toolName, apiCall)
+}
+
+func (h *BaseToolHandler) HandleAPICallContext(ctx context.Context, request *mcp.CallToolRequest, toolName string, apiCall func(client *kiteconnect.Client) (interface{}, error)) (*mcp.CallToolResult, error) {
+	return h.WithKiteClientContext(ctx, request, toolName, func(client *kiteconnect.Client) (*mcp.CallToolResult, error) {
+		data, err := apiCall(client)
 		if err != nil {
 			h.manager.Logger.Error("API call failed", "tool", toolName, "error", err)
-			return mcp.NewToolResultError(fmt.Sprintf("Failed to execute %s", toolName)), nil
+			return NewToolResultError(fmt.Sprintf("Failed to execute %s", toolName)), nil
 		}
-
 		return h.MarshalResponse(data, toolName)
 	})
 }
@@ -133,18 +112,12 @@ func ValidateRequired(args map[string]interface{}, required ...string) error {
 		if value == nil {
 			return ValidationError{Parameter: param, Message: "is required"}
 		}
-
-		// Check for empty strings
 		if str, ok := value.(string); ok && str == "" {
 			return ValidationError{Parameter: param, Message: "cannot be empty"}
 		}
-
-		// Check for empty arrays/slices using reflection
 		if arr, ok := value.([]interface{}); ok && len(arr) == 0 {
 			return ValidationError{Parameter: param, Message: "cannot be empty"}
 		}
-
-		// Check for other slice types
 		switch v := value.(type) {
 		case []string:
 			if len(v) == 0 {
@@ -159,7 +132,7 @@ func ValidateRequired(args map[string]interface{}, required ...string) error {
 	return nil
 }
 
-// SafeAssertString safely converts interface{} to string with fallback
+// Safe assertion helpers remain the same...
 func SafeAssertString(v interface{}, fallback string) string {
 	if v == nil {
 		return fallback
@@ -170,7 +143,6 @@ func SafeAssertString(v interface{}, fallback string) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// SafeAssertInt safely converts interface{} to int with fallback
 func SafeAssertInt(v interface{}, fallback int) int {
 	if v == nil {
 		return fallback
@@ -184,7 +156,6 @@ func SafeAssertInt(v interface{}, fallback int) int {
 	return fallback
 }
 
-// SafeAssertFloat64 safely converts interface{} to float64 with fallback
 func SafeAssertFloat64(v interface{}, fallback float64) float64 {
 	if v == nil {
 		return fallback
@@ -198,7 +169,6 @@ func SafeAssertFloat64(v interface{}, fallback float64) float64 {
 	return fallback
 }
 
-// SafeAssertBool safely converts interface{} to bool with fallback
 func SafeAssertBool(v interface{}, fallback bool) bool {
 	if v == nil {
 		return fallback
@@ -217,17 +187,14 @@ func SafeAssertBool(v interface{}, fallback bool) bool {
 	return fallback
 }
 
-// SafeAssertStringArray safely converts interface{} to []string with fallback
 func SafeAssertStringArray(v interface{}) []string {
 	if v == nil {
 		return nil
 	}
-
 	arr, ok := v.([]interface{})
 	if !ok {
 		return nil
 	}
-
 	result := make([]string, 0, len(arr))
 	for _, item := range arr {
 		str := SafeAssertString(item, "")
@@ -238,43 +205,58 @@ func SafeAssertStringArray(v interface{}) []string {
 	return result
 }
 
-// PaginationParams holds pagination parameters
-type PaginationParams struct {
-	From  int
-	Limit int
-}
+const (
+	DefaultPaginationLimit = 100
+	MaxPaginationLimit     = 500
+	MaxPaginationOffset    = 2147483647
+)
 
-// ParsePaginationParams extracts pagination parameters from arguments
-func ParsePaginationParams(args map[string]interface{}) PaginationParams {
-	return PaginationParams{
-		From:  SafeAssertInt(args["from"], 0),
-		Limit: SafeAssertInt(args["limit"], 0),
+type PaginationParams struct{ From, Limit int }
+
+// ParsePaginationParams rejects invalid values rather than coercing fractions,
+// strings or null. Omitting limit selects a bounded default page.
+func ParsePaginationParams(args map[string]interface{}) (PaginationParams, error) {
+	params := PaginationParams{Limit: DefaultPaginationLimit}
+	for _, field := range []struct {
+		name     string
+		min, max int
+		dest     *int
+	}{
+		{"from", 0, MaxPaginationOffset, &params.From},
+		{"limit", 1, MaxPaginationLimit, &params.Limit},
+	} {
+		raw, exists := args[field.name]
+		if !exists {
+			continue
+		}
+		var value float64
+		switch v := raw.(type) {
+		case int:
+			value = float64(v)
+		case float64:
+			value = v
+		default:
+			return PaginationParams{}, ValidationError{field.name, fmt.Sprintf("must be an integer between %d and %d", field.min, field.max)}
+		}
+		if math.IsNaN(value) || math.IsInf(value, 0) || math.Trunc(value) != value || value < float64(field.min) || value > float64(field.max) {
+			return PaginationParams{}, ValidationError{field.name, fmt.Sprintf("must be an integer between %d and %d", field.min, field.max)}
+		}
+		*field.dest = int(value)
 	}
+	return params, nil
 }
 
-// ApplyPagination applies pagination to any slice using reflection-like approach
 func ApplyPagination[T any](data []T, params PaginationParams) []T {
-	// If empty data, return empty slice
-	if len(data) == 0 {
-		return data
-	}
-
-	// Ensure from is within bounds
 	from := min(max(params.From, 0), len(data))
-
-	// If no limit specified, return from offset to end
-	if params.Limit <= 0 {
-		return data[from:]
+	limit := params.Limit
+	if limit <= 0 {
+		limit = DefaultPaginationLimit
 	}
-
-	// Calculate end index (from + limit) but don't exceed data length
-	end := min(from+params.Limit, len(data))
-
-	// Return paginated slice
-	return data[from:end]
+	limit = min(limit, MaxPaginationLimit)
+	// Bound by remaining length before addition, preventing index overflow.
+	return data[from : from+min(limit, len(data)-from)]
 }
 
-// PaginatedResponse wraps a response with pagination metadata
 type PaginatedResponse struct {
 	Data       interface{} `json:"data"`
 	Pagination struct {
@@ -286,102 +268,56 @@ type PaginatedResponse struct {
 	} `json:"pagination"`
 }
 
-// CreatePaginatedResponse creates a paginated response with metadata
-func CreatePaginatedResponse(originalData interface{}, paginatedData interface{}, params PaginationParams, originalLength int) *PaginatedResponse {
-	response := &PaginatedResponse{
-		Data: paginatedData,
+func CreatePaginatedResponse[T any](data []T, params PaginationParams, total int) *PaginatedResponse {
+	// Empty pages serialize as [] even when the upstream SDK returned a nil slice.
+	if data == nil {
+		data = make([]T, 0)
 	}
-
+	response := &PaginatedResponse{Data: data}
 	response.Pagination.From = params.From
 	response.Pagination.Limit = params.Limit
-	response.Pagination.Total = originalLength
-
-	// Calculate returned count based on actual paginated data
-	returnedCount := 0
-	if paginatedData != nil {
-		switch data := paginatedData.(type) {
-		case []interface{}:
-			returnedCount = len(data)
-		default:
-			// For other types, calculate based on parameters with bounds checking
-			from := max(0, min(params.From, originalLength))
-			if params.Limit > 0 {
-				returnedCount = min(params.Limit, max(0, originalLength-from))
-			} else {
-				returnedCount = max(0, originalLength-from)
-			}
-		}
-	} else {
-		// Handle nil paginated data by calculating from parameters
-		from := max(0, min(params.From, originalLength))
-		if params.Limit > 0 {
-			returnedCount = min(params.Limit, max(0, originalLength-from))
-		} else {
-			returnedCount = max(0, originalLength-from)
-		}
-	}
-
-	response.Pagination.Returned = returnedCount
-	response.Pagination.HasMore = params.From+returnedCount < originalLength
-
+	response.Pagination.Total = total
+	response.Pagination.Returned = len(data)
+	response.Pagination.HasMore = len(data) < total-min(params.From, total)
 	return response
 }
 
-// SimpleToolHandler creates a handler function for simple GET endpoints
-func SimpleToolHandler(manager *kc.Manager, toolName string, apiCall func(*kc.KiteSessionData) (interface{}, error)) server.ToolHandlerFunc {
+// GetArguments extracts arguments from the request as a map
+func GetArguments(request *mcp.CallToolRequest) map[string]interface{} {
+	if request == nil || request.Params == nil || request.Params.Arguments == nil {
+		return make(map[string]interface{})
+	}
+	var args map[string]interface{}
+	if err := json.Unmarshal(request.Params.Arguments, &args); err != nil {
+		return make(map[string]interface{})
+	}
+	return args
+}
+
+// SimpleToolHandler creates a handler for simple API calls
+func SimpleToolHandler(manager *kc.Manager, toolName string, apiCall func(client *kiteconnect.Client) (interface{}, error)) ToolHandler {
 	handler := NewToolHandler(manager)
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		// Track the tool call at the handler level
-		handler.trackToolCall(ctx, toolName)
-		result, err := handler.HandleAPICall(ctx, toolName, apiCall)
-		if err != nil {
-			handler.trackToolError(ctx, toolName, "execution_error")
-		} else if result != nil && result.IsError {
-			handler.trackToolError(ctx, toolName, "api_error")
-		}
-		return result, err
+	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return handler.HandleAPICallContext(ctx, request, toolName, apiCall)
 	}
 }
 
-// PaginatedToolHandler creates a handler function for endpoints that support pagination
-func PaginatedToolHandler[T any](manager *kc.Manager, toolName string, apiCall func(*kc.KiteSessionData) ([]T, error)) server.ToolHandlerFunc {
+// PaginatedToolHandler creates a handler for paginated API calls
+func PaginatedToolHandler[T any](manager *kc.Manager, toolName string, apiCall func(client *kiteconnect.Client) ([]T, error)) ToolHandler {
 	handler := NewToolHandler(manager)
-	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		// Track the tool call at the handler level
-		handler.trackToolCall(ctx, toolName)
-		result, err := handler.WithSession(ctx, toolName, func(session *kc.KiteSessionData) (*mcp.CallToolResult, error) {
-			// Get the data
-			data, err := apiCall(session)
+	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		params, err := ParsePaginationParams(GetArguments(request))
+		if err != nil {
+			return NewToolResultError(err.Error()), nil
+		}
+		return handler.WithKiteClientContext(ctx, request, toolName, func(client *kiteconnect.Client) (*mcp.CallToolResult, error) {
+			data, err := apiCall(client)
 			if err != nil {
 				handler.manager.Logger.Error("API call failed", "tool", toolName, "error", err)
-				handler.trackToolError(ctx, toolName, "api_error")
-				return mcp.NewToolResultError(fmt.Sprintf("Failed to execute %s", toolName)), nil
+				return NewToolResultError(fmt.Sprintf("Failed to execute %s", toolName)), nil
 			}
-
-			// Parse pagination parameters
-			args := request.GetArguments()
-			params := ParsePaginationParams(args)
-
-			// Apply pagination if limit is specified
-			originalLength := len(data)
-			paginatedData := ApplyPagination(data, params)
-
-			// Create response with pagination metadata if pagination was applied
-			var responseData interface{}
-			if params.Limit > 0 {
-				responseData = CreatePaginatedResponse(data, paginatedData, params, originalLength)
-			} else {
-				responseData = paginatedData
-			}
-
-			return handler.MarshalResponse(responseData, toolName)
+			page := ApplyPagination(data, params)
+			return handler.MarshalResponse(CreatePaginatedResponse(page, params, len(data)), toolName)
 		})
-
-		if err != nil {
-			handler.trackToolError(ctx, toolName, "execution_error")
-		} else if result != nil && result.IsError {
-			handler.trackToolError(ctx, toolName, "api_error")
-		}
-		return result, err
 	}
 }

@@ -4,13 +4,14 @@
 # Note: All build and test commands use CGO_ENABLED=0 for static binaries
 # and better cross-platform compatibility
 #
-# Tests require GOEXPERIMENT=synctest (Go 1.23+) for time-dependent tests
+# Build and test with Go 1.26.12+ (the minimum is enforced by go.mod)
 
 # Configuration variables
 BINARY_NAME := "kite-mcp.bin"
 GO_FLAGS := "CGO_ENABLED=0"
-TEST_FLAGS := "CGO_ENABLED=0 GOEXPERIMENT=synctest"
-TEST_RACE_FLAGS := "CGO_ENABLED=1 GOEXPERIMENT=synctest"
+TEST_FLAGS := "CGO_ENABLED=0"
+TEST_RACE_FLAGS := "CGO_ENABLED=1"
+TEST_TAGS := "-tags=testing"
 LDFLAGS := "-s -w"
 MAIN_FILE := "main.go"
 
@@ -20,11 +21,15 @@ default:
 
 # === Build Commands ===
 
-# Build the project with git-derived version
-build: _build-with-git-version
+# Generate docs and build the project with git-derived version
+build: generate _build-with-git-version
+
+# Run go generate (builds moat docs)
+generate:
+    go generate ./app/
 
 # Build with specific version
-build-version VERSION: (_build-with-version VERSION)
+build-version VERSION: generate (_build-with-version VERSION)
 
 # Clean build artifacts
 clean:
@@ -39,43 +44,49 @@ run *ARGS: build
 
 # Run with environment variables from .env file
 run-env *ARGS: _check-env-file build
-    @set -o allexport && source .env && set +o allexport && ./{{BINARY_NAME}} {{ARGS}}
+    #!/usr/bin/env bash
+    set -a
+    source .env
+    set +a
+    ./{{BINARY_NAME}} {{ARGS}}
 
-# Run in development mode (stdio)
+# Run in development mode (HTTP-only)
 run-dev: build
-    APP_MODE=stdio ./{{BINARY_NAME}}
+    APP_PORT=8080 ./{{BINARY_NAME}}
 
-# Run in HTTP mode
-run-http: build
-    APP_MODE=http ./{{BINARY_NAME}}
+# Run mock server for local dev/eval (requires -tags=testing)
+run-mock:
+    go run -tags=testing ./cmd/mockserver
 
-# Run in SSE mode
-run-sse: build
-    APP_MODE=sse ./{{BINARY_NAME}}
+# Rebuild the committed MCP Apps HTML bundle (Node.js 20+ required only here)
+build-app:
+    npm --prefix mcp/ui ci
+    npm --prefix mcp/ui run build
 
-# Serve documentation (HTTP mode on port 8080)
-docs-serve: build
-    APP_MODE=http APP_PORT=8080 ./{{BINARY_NAME}}
+# UI data contracts and real-browser host bridge checks
+test-app:
+    npm --prefix mcp/ui test
+    npm --prefix mcp/ui run test:browser
 
 # === Test Commands ===
 
 # Run all tests
 test:
-    {{TEST_FLAGS}} go test -v ./...
+    {{TEST_FLAGS}} go test {{TEST_TAGS}} -v ./...
 
 # Run tests with coverage
 test-coverage:
-    {{TEST_FLAGS}} go test -cover -v ./...
+    {{TEST_FLAGS}} go test {{TEST_TAGS}} -cover -v ./...
 
 # Generate HTML coverage report
 coverage:
-    {{TEST_FLAGS}} go test -coverprofile=coverage.out ./...
+    {{TEST_FLAGS}} go test {{TEST_TAGS}} -coverprofile=coverage.out ./...
     go tool cover -html=coverage.out -o coverage.html
     @echo "Coverage report generated at coverage.html"
 
 # Run tests with race detector
 test-race:
-    {{TEST_RACE_FLAGS}} go test -race -v ./...
+    {{TEST_RACE_FLAGS}} go test {{TEST_TAGS}} -race -v ./...
 
 # === Code Quality Commands ===
 
@@ -88,6 +99,10 @@ lint:
     go fmt ./...
     go vet ./...
     @just _run-golangci-lint
+
+# Check reachable Go code against the Go vulnerability database
+security:
+    go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -tags=testing ./...
 
 # Run all quality checks
 check: fmt lint test

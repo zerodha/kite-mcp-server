@@ -62,7 +62,9 @@ build/
 dist/
 target/
 
-# Documentation build artifacts
+# Documentation build artifacts (moat output)
+app/docs-site/*
+!app/docs-site/.gitkeep
 
 # Local data files
 instruments.json
@@ -83,4 +85,17 @@ kite-mcp-server-*
 .memory
 
 # Local files
-*.local*
+*.local*mockserver
+
+# MCP Apps UI dependencies
+mcp/ui/node_modules/
+mcp/ui/test-artifacts/
+
+# Local eval credentials and generated results
+/eval/mcp.json
+/eval/results.jsonl
+
+# SQLite runtime state
+*.db
+*.db-wal
+*.db-shm

@@ -12,31 +12,45 @@ Want to use AI with your Kite trading account? Just add `https://mcp.kite.trade/
 - **Order Management**: Place, modify, and cancel orders with full order history
 - **GTT Orders**: Good Till Triggered order management
 - **Market Data Access**: Real-time quotes, historical data, OHLC data
-- **Pagination Support**: Automatic pagination for large datasets (holdings, orders, trades)
+- **Pagination Support**: Explicit page controls and metadata for large datasets (holdings, orders, trades)
 - **Comprehensive Coverage**: Implements most Kite Connect API endpoints
-- **Multiple Deployment Modes**: stdio, HTTP, SSE, and hybrid mode (production)
+- **Streamable HTTP Transport**: Connect through the `/mcp` endpoint
 - **Built-in Documentation**: Auto-served documentation at runtime
+- **MCP Apps**: Inline portfolio charts, order history, GTT monitoring, option chains, and market data, plus sidebar and conversation-panel entrypoints in hosts supporting OpenAI MCP Extensions, with text fallback. See [MCP Apps](docs/03-reference/05-mcp-apps.md).
 
 ## Quick Start
 
 ### Hosted Version (Recommended)
 
-The easiest way to get started is with our hosted version at `mcp.kite.trade`. Both `/mcp` and `/sse` endpoints are available - no installation or API keys required on your end.
+The easiest way to get started is with our hosted version at `mcp.kite.trade`. The primary hosted endpoint is `https://mcp.kite.trade/mcp` - no installation or API keys required on your end.
 
-**Quick Setup:** Add the following to your MCP configuration:
+**Quick setup:** point your MCP client at:
 
-```
+```text
 https://mcp.kite.trade/mcp
 ```
 
-**Recommended:** Use the new HTTP mode (`/mcp` endpoint) for better performance and reliability. You can use [mcp-remote](https://github.com/modelcontextprotocol/mcp-remote) to connect to the hosted server.
+If your client supports project-local HTTP MCP config, you can also add a `.mcp.json` file like this:
+
+```json
+{
+  "mcpServers": {
+    "kite-mcp": {
+      "type": "http",
+      "url": "https://mcp.kite.trade/mcp"
+    }
+  }
+}
+```
+
+Clients without native HTTP transport support can use [mcp-remote](https://www.npmjs.com/package/mcp-remote) as a bridge.
 
 For self-hosting with your own API keys, follow the installation steps below.
 
 ### Prerequisites
 
-- **For hosted version (recommended)**: Nothing! Just use `https://mcp.kite.trade/mcp`
-- **For self-hosting**: Go 1.21 or later
+- **For the hosted version**: A Zerodha account and an MCP client with remote OAuth support or a stdio bridge
+- **For self-hosting**: Go 1.26.12 or later
 - **For self-hosting**: Valid Kite Connect API credentials
 
 ### Getting started
@@ -53,11 +67,14 @@ Create a `.env` file with your Kite Connect credentials:
 ```env
 KITE_API_KEY=your_api_key
 KITE_API_SECRET=your_api_secret
-APP_MODE=http
+JWT_SECRET=replace_with_a_random_secret_of_at_least_32_bytes
 APP_PORT=8080
 APP_HOST=localhost
-PUBLIC_BASE_URL=http://localhost:8080
 ```
+
+Generate a random signing secret with `openssl rand -hex 32` and use it for
+`JWT_SECRET`. For a public deployment, set `OAUTH_ISSUER` to its external HTTPS
+base URL and configure the Kite app callback as `<OAUTH_ISSUER>/callback`.
 
 You can also use the provided `justfile` to initialize the config.
 
@@ -68,160 +85,72 @@ just init-env
 ### Running the Server
 
 ```bash
-# Build and run
+# Export the configuration (.env is not loaded automatically)
+set -a
+source .env
+set +a
+
+# Generate the embedded documentation, build, and run
+go generate ./app/
 go build -o kite-mcp-server
 ./kite-mcp-server
 
-# Or run directly
-go run main.go
+# Or generate, build, and load .env using Just
+just run-env
 ```
 
-The server will start and serve a status page at `http://localhost:8080/`
+The server will start and serve documentation at `http://localhost:8080/`
 
 ## Client Integration
 
-### Setup Guide
+Use the [client setup guides](https://mcp.kite.trade/guide/getting-started/) for
+ChatGPT, Claude, Codex CLI, Pi, Cursor, VS Code, Windsurf, Cline, and JetBrains.
+Configuration formats and OAuth controls vary by client. Native HTTP clients
+connect directly; stdio clients can use `mcp-remote` as an OAuth bridge.
 
-- [Claude Desktop (Hosted Mode)](#claude-desktop-http-mode) - Recommended
-- [Claude Desktop (HTTP Mode)](#claude-desktop-http-mode) - Recommended
-- [Claude Desktop (SSE Mode)](#claude-desktop-sse-mode)
-- [Claude Desktop (stdio Mode)](#claude-desktop-stdio-mode)
-- [Other MCP Clients](#other-mcp-clients)
-
-### Claude Desktop (Hosted Mode)
-
-For the hosted version, add to your Claude Desktop configuration (`~/.config/Claude/claude_desktop_config.json`):
+For a self-hosted server, use its `/mcp` URL in the relevant client guide. Local
+HTTP bridge connections need `--allow-http`:
 
 ```json
 {
   "mcpServers": {
     "kite": {
       "command": "npx",
-      "args": ["mcp-remote", "https://mcp.kite.trade/mcp"]
+      "args": ["-y", "mcp-remote", "http://localhost:8080/mcp", "--allow-http"]
     }
   }
 }
 ```
 
-### Claude Desktop (HTTP Mode)
-
-Add to your Claude Desktop configuration (`~/.config/Claude/claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "kite": {
-      "command": "npx",
-      "args": ["mcp-remote", "http://localhost:8080/mcp", "--allow-http"],
-      "env": {
-        "APP_MODE": "http",
-        "KITE_API_KEY": "your_api_key",
-        "KITE_API_SECRET": "your_api_secret"
-      }
-    }
-  }
-}
-```
-
-### Claude Desktop (SSE Mode)
-
-Add to your Claude Desktop configuration (`~/.config/Claude/claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "kite": {
-      "command": "npx",
-      "args": ["mcp-remote", "http://localhost:8080/sse", "--allow-http"],
-      "env": {
-        "APP_MODE": "sse",
-        "KITE_API_KEY": "your_api_key",
-        "KITE_API_SECRET": "your_api_secret"
-      }
-    }
-  }
-}
-```
-
-### Claude Desktop (stdio Mode)
-
-For self-hosted installations, you must first build the binary:
-
-```bash
-go build -o kite-mcp-server
-```
-
-Then add to your Claude Desktop configuration (`~/.config/Claude/claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "kite": {
-      "command": "/full/path/to/your/kite-mcp-server",
-      "env": {
-        "APP_MODE": "stdio",
-        "KITE_API_KEY": "your_api_key",
-        "KITE_API_SECRET": "your_api_secret"
-      }
-    }
-  }
-}
-```
-
-**Important**: Use the full absolute path to your built binary. For example:
-
-- `/home/username/kite-mcp-server/kite-mcp-server` (Linux)
-- `/Users/username/kite-mcp-server/kite-mcp-server` (macOS)
-- `C:\Users\username\kite-mcp-server\kite-mcp-server.exe` (Windows)
-
-### Other MCP Clients
-
-For other MCP-compatible clients, use the hosted endpoint `https://mcp.kite.trade/mcp` with [mcp-remote](https://github.com/modelcontextprotocol/mcp-remote) or configure your client to connect directly to the HTTP endpoint.
+Keep the server running separately. Its Kite credentials belong in the server's
+environment; the bridge connects through OAuth. Interactive views and order
+approval forms depend on the host's capabilities.
 
 ## Available Tools
 
-### Setup & Authentication
+Kite MCP exposes 7 grouped account/market tools and a workflow help tool:
 
-- `login` - Login to Kite API and generate authorization link
+- `portfolio` - Profile, margins, holdings, and positions
+- `orders` - Order listing, history, trades, place, modify, cancel, approval status, and client permission status
+- `gtt` - GTT listing, create, modify, delete
+- `market` - Quote, LTP, OHLC, historical data, instrument search
+- `alerts` - Alert listing, create, modify, delete
+- `mutual_funds` - Mutual fund holdings
+- `session` - Session status and logout
+- `help` - Embedded workflow tree, e.g. `{"key":"/orders/reconcile"}`; replaced by native Skills discovery for clients advertising Skills support
 
-### Market Data
-
-- `get_quotes` - Get real-time market quotes
-- `get_ltp` - Get last traded price
-- `get_ohlc` - Get OHLC data
-- `get_historical_data` - Historical price data
-- `search_instruments` - Search trading instruments
-
-### Portfolio & Account
-
-- `get_profile` - User profile information
-- `get_margins` - Account margins
-- `get_holdings` - Portfolio holdings
-- `get_positions` - Current positions
-- `get_mf_holdings` - Mutual fund holdings
-
-### Orders & Trading
-
-- `place_order` - Place new orders
-- `modify_order` - Modify existing orders
-- `cancel_order` - Cancel orders
-- `get_orders` - List all orders
-- `get_trades` - Trading history
-- `get_order_history` - Order execution history
-- `get_order_trades` - Get trades for a specific order
-
-### GTT Orders
-
-- `get_gtts` - List GTT orders
-- `place_gtt_order` - Create GTT orders
-- `modify_gtt_order` - Modify GTT orders
-- `delete_gtt_order` - Delete GTT orders
+See [Tools](docs/03-reference/01-tools.md) for the full mode and parameter reference, and
+[Help and Skills](docs/03-reference/04-help-and-skills.md) for recipes, negotiation, and authoring.
+[Code Mode](docs/03-reference/07-code-mode.md) covers generated tool calls, result parsing, and approval handling. Read-only recipes for quote comparisons, holdings weights, and approval status are bundled under `/client-integration`.
 
 ## API Coverage
 
 This server implements the majority of Kite Connect API endpoints and also provides additional tools.
 
 ## Development
+
+See [Development reference](DEVELOPMENT.md) for help catalog authoring, Skills
+integration, order approval internals, and MCP Apps development.
 
 ### Development Environment
 
@@ -244,6 +173,7 @@ just build      # Build the project
 just run        # Run the server
 just test       # Run tests
 just lint       # Format and lint code
+just security   # Check Go vulnerabilities
 just coverage   # Generate coverage report
 ```
 
@@ -251,7 +181,7 @@ just coverage   # Generate coverage report
 
 **Requirements:**
 
-- Go 1.23+ with `GOEXPERIMENT=synctest` (required for timing-dependent tests)
+- Go 1.26.12+ (includes `testing/synctest` for timing-dependent tests)
 
 ```bash
 # Run all tests
@@ -264,18 +194,18 @@ just coverage
 just test-race
 
 # Direct go command (if you prefer)
-CGO_ENABLED=0 GOEXPERIMENT=synctest go test -v ./...
+CGO_ENABLED=0 go test -tags=testing -v ./...
 ```
 
 #### Synctest Integration
 
-This project requires Go's `synctest` package for time-dependent tests (session expiry, clock skew tolerance). All timing tests use `synctest.Run()` for:
+This project uses Go's `testing/synctest` package for time-dependent tests (session expiry, clock skew tolerance). Timing tests can use `synctest.Test()` for:
 
 - **Fast execution**: Time-dependent tests complete in milliseconds instead of minutes
 - **Deterministic timing**: No flaky timing-based test failures
 - **Controlled time**: Tests can advance time without actual delays
 
-The justfile automatically includes `GOEXPERIMENT=synctest` in all test commands.
+`testing/synctest` is available without experiment flags in Go 1.25 and later.
 
 ## Configuration Options
 
@@ -283,13 +213,45 @@ The justfile automatically includes `GOEXPERIMENT=synctest` in all test commands
 | -------------------- | ----------- | ---------------------------------------------------------- |
 | `KITE_API_KEY`       | Required    | Your Kite Connect API key                                  |
 | `KITE_API_SECRET`    | Required    | Your Kite Connect API secret                               |
-| `APP_MODE`           | `http`      | Server mode: `stdio`, `http`, `sse`, or `hybrid`           |
-| `APP_PORT`           | `8080`      | Server port (HTTP/SSE/hybrid modes)                        |
-| `APP_HOST`           | `localhost` | Server host / bind address (HTTP/SSE/hybrid modes)         |
-| `PUBLIC_BASE_URL`    | derived     | Public base URL used for browser-facing auth links         |
-| `EXCLUDED_TOOLS`     | _(empty)_   | Comma-separated list of tools to exclude from registration |
+| `KITE_TRADE_API_BASE_URI` | SDK default | Optional Kite Connect API base URI for internal routing |
+| `JWT_SECRET`         | Required    | Secret for signing JWT tokens (min 32 bytes)               |
+| `OAUTH_ISSUER`       | _(auto)_    | OAuth issuer URL (defaults to http://host:port)            |
+| `APP_PORT`           | `8080`      | HTTP server port                        |
+| `APP_HOST`                  | `localhost` | HTTP bind host                        |
+| `OAUTH_TOKEN_TTL`           | `168h`       | OAuth access token lifetime (maximum 168h)           |
+| `MCP_SESSION_TIMEOUT`       | `24h`       | Streamable HTTP transport idle timeout (Go duration format)  |
+| `EXCLUDED_TOOLS`            | _(empty)_   | Comma-separated list of tools to exclude from registration |
 
-**Note:** In production, we use hybrid mode which supports both `/sse` and `/mcp` endpoints, making both HTTP and SSE protocols available for different client needs.
+The server exposes Streamable HTTP at `/mcp`. Clients requiring a local stdio
+connection can use the `mcp-remote` bridge shown above.
+
+### Session lifetime and Kite renewal
+
+Application grants have a fixed seven-day lifetime from login. OAuth access tokens
+also default to seven days (`OAUTH_TOKEN_TTL=168h`); a shorter token lifetime can
+be configured. Logging out invalidates the grant immediately. Automatic Kite
+renewal never extends the seven-day deadline.
+
+Kite access credentials expire independently at the next 06:00 IST cutoff. When
+Kite issues a non-empty refresh token, the server retains it privately and renews
+expired access credentials on the next tool call. Concurrent calls share the
+renewed credentials; requests that place or modify trades are never automatically
+replayed. Refresh tokens are available only to approved Kite platforms and grant
+long-standing read permissions; renewal does not imply permission to trade.
+Without a refresh token, or when Kite rejects it, the user must authenticate again.
+Explicit access-token rejection before the estimated cutoff also triggers
+renewal for read requests, followed by at most one retry. Mutating requests are
+never replayed; their rejected credential is marked stale for the next call.
+Temporary renewal failures are shared for five seconds before another attempt.
+JWT expiry and the reported `expires_in` are capped by the remaining grant
+lifetime. Logged-out, missing, and expired grants receive an HTTP 401 challenge
+so MCP clients can initiate authentication again.
+
+Sessions and credentials remain in memory: restarting the server requires users
+to log in again, even within seven days. `MCP_SESSION_TIMEOUT` is an independent
+transport idle timeout, not the application or Kite credential lifetime.
+The server's `/token` endpoint still supports only `authorization_code`; this
+renewal is server-to-Kite and does not expose Kite refresh tokens to MCP clients.
 
 ### Tool Exclusion
 
@@ -298,10 +260,107 @@ You can exclude specific tools by setting the `EXCLUDED_TOOLS` environment varia
 **Example:**
 
 ```env
-EXCLUDED_TOOLS=place_order,modify_order,cancel_order
+EXCLUDED_TOOLS=orders,gtt,alerts
 ```
 
-The hosted version at `mcp.kite.trade` excludes potentially destructive trading operations for security. For accessing the other operations you can generate your own API keys and run the server locally.
+Tool availability depends on the deployment. Check `tools/list` for the server
+you connect to. The `orders` tool uses native or browser approval for
+placement, modification, and cancellation, with an optional remembered permission
+for the current login session; GTT and Alerts/ATO mutations are
+outside that guard. See [Order Approvals](docs/03-reference/06-order-approvals.md).
+
+### Open Client Registration
+
+Clients must register through `POST /register` before authorization; no approval is needed. Authorization verifies a signed client ID and requires an exact match against a registered callback. Redirect URIs must use HTTPS; HTTP is allowed for loopback callbacks (`localhost`, `127.0.0.1`, or `::1`). Credentials and fragments are rejected.
+
+DCR accepts at most 10 requests per minute and 100 per hour per IP (IPv6 addresses share a /64 limit), per server instance. Invalid registration attempts count toward these limits. Throttled requests receive HTTP 429 with `Retry-After`. Configure `TRUSTED_PROXY_CIDRS` when running behind a reverse proxy so the limits use the originating client IP. Client IDs contain signed callback hashes, so registrations survive restarts and have no expiration or metadata eviction. Instances must share the same `JWT_SECRET` and `OAUTH_ISSUER`; changing either invalidates existing client IDs and requires registration again.
+
+Hosted remote MCP clients generally handle OAuth and dynamic client registration automatically. The user usually only needs to enter the MCP server URL, review the authorize disclaimer interstitial, and complete the Kite login flow in the browser.
+
+## OAuth 2.1 Authentication
+
+The server implements OAuth 2.1 with PKCE for secure authentication. MCP clients can use standard OAuth flows to authenticate users.
+
+### OAuth Endpoints
+
+| Endpoint | Description |
+| -------- | ----------- |
+| `/.well-known/oauth-authorization-server` | OAuth discovery metadata |
+| `/authorize` | Start OAuth authorization flow |
+| `/callback` | OAuth callback (handles Kite login redirect) |
+| `/token` | Exchange authorization code for JWT token |
+| `/mcp` | Protected MCP endpoint (requires Bearer token) |
+
+### OAuth Flow
+
+Register first using `POST /register` with `{"redirect_uris":["http://localhost:8080/callback"]}`. Use the returned `client_id` below and during token exchange.
+
+1. **Authorization Request** (with PKCE):
+   ```
+   GET /authorize?
+     response_type=code&
+     client_id=<registered-client-id>&
+     redirect_uri=http://localhost:8080/callback&
+     code_challenge=<sha256(code_verifier)>&
+     code_challenge_method=S256&
+     state=random-state
+   ```
+
+2. **User Login**: User is redirected to Kite login page
+
+3. **Callback**: After login, user is redirected back with authorization code
+
+4. **Token Exchange**:
+   ```bash
+   curl -X POST http://localhost:8080/token \
+     -d "grant_type=authorization_code" \
+     -d "code=<authorization_code>" \
+     -d "redirect_uri=http://localhost:8080/callback" \
+     -d "client_id=<registered-client-id>" \
+     -d "code_verifier=<original_verifier>"
+   ```
+
+5. **MCP Requests**: Use the JWT token in Authorization header:
+   ```bash
+   curl -X POST http://localhost:8080/mcp \
+     -H "Authorization: Bearer <access_token>" \
+     -H "Content-Type: application/json" \
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize",...}'
+   ```
+
+### Testing OAuth
+
+A test script is provided to verify the OAuth flow:
+
+```bash
+./scripts/test-oauth.sh
+```
+
+The script will:
+1. Generate PKCE code_challenge
+2. Display the authorize URL to open in browser
+3. Prompt for the authorization code
+4. Exchange for token and test MCP endpoints
+
+### Generate JWT Secret
+
+Generate a secure JWT secret for production:
+
+```bash
+openssl rand -hex 32
+```
+
+Add to your `.env` file:
+
+```env
+JWT_SECRET=<generated-secret>
+OAUTH_ISSUER=https://your-domain.com  # Optional, defaults to http://host:port
+```
+
+## Metrics
+
+See the [operational metrics reference](app/metrics/README.md) for feature coverage,
+approval counting semantics, privacy limits, and Prometheus queries.
 
 ## Contributing
 
@@ -318,6 +377,6 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## Support
 
-For bugs and general suggestions, please use GitHub Discussions.
+For bugs and general suggestions, use [GitHub Discussions](https://github.com/zerodha/kite-mcp-server/discussions).
 
 For Kite Connect API documentation, visit: https://kite.trade/docs/connect/

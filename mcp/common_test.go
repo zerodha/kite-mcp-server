@@ -118,12 +118,13 @@ func TestPagination(t *testing.T) {
 			params   PaginationParams
 			expected []int
 		}{
-			{"no pagination", PaginationParams{From: 0, Limit: 0}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}},
+			{"default page", PaginationParams{From: 0, Limit: 0}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}},
 			{"from start with limit", PaginationParams{From: 0, Limit: 3}, []int{0, 1, 2}},
 			{"from middle with limit", PaginationParams{From: 3, Limit: 4}, []int{3, 4, 5, 6}},
-			{"from only no limit", PaginationParams{From: 5, Limit: 0}, []int{5, 6, 7, 8, 9}},
+			{"default page from offset", PaginationParams{From: 5, Limit: 0}, []int{5, 6, 7, 8, 9}},
 			{"beyond bounds", PaginationParams{From: 15, Limit: 5}, []int{}},
 			{"negative from", PaginationParams{From: -5, Limit: 3}, []int{0, 1, 2}},
+			{"overflowing limit", PaginationParams{From: 2, Limit: int(^uint(0) >> 1)}, []int{2, 3, 4, 5, 6, 7, 8, 9}},
 		}
 
 		for _, tc := range testCases {
@@ -136,7 +137,8 @@ func TestPagination(t *testing.T) {
 
 	t.Run("ParsePaginationParams", func(t *testing.T) {
 		args := map[string]interface{}{"from": 10, "limit": 50}
-		params := ParsePaginationParams(args)
+		params, err := ParsePaginationParams(args)
+		assert.NoError(t, err)
 		assert.Equal(t, 10, params.From)
 		assert.Equal(t, 50, params.Limit)
 	})
@@ -146,7 +148,7 @@ func TestPagination(t *testing.T) {
 		paginatedData := []string{"b", "c"}
 		params := PaginationParams{From: 1, Limit: 2}
 
-		response := CreatePaginatedResponse(originalData, paginatedData, params, len(originalData))
+		response := CreatePaginatedResponse(paginatedData, params, len(originalData))
 
 		assert.Equal(t, paginatedData, response.Data)
 		assert.Equal(t, 1, response.Pagination.From)
@@ -187,7 +189,7 @@ func TestToolExclusion(t *testing.T) {
 		assert.Len(t, filtered, len(allTools))
 
 		// Exclude some tools
-		excludedSet := map[string]bool{"place_order": true, "modify_order": true}
+		excludedSet := map[string]bool{"orders": true, "gtt": true}
 		filtered, registered, excluded = filterTools(allTools, excludedSet)
 		assert.Equal(t, len(allTools)-2, registered)
 		assert.Equal(t, 2, excluded)
@@ -196,28 +198,28 @@ func TestToolExclusion(t *testing.T) {
 		// Verify excluded tools not in filtered list
 		filteredNames := make(map[string]bool)
 		for _, tool := range filtered {
-			filteredNames[tool.Tool().Name] = true
+			filteredNames[tool.Definition().Name] = true
 		}
-		assert.False(t, filteredNames["place_order"])
-		assert.False(t, filteredNames["modify_order"])
+		assert.False(t, filteredNames["orders"])
+		assert.False(t, filteredNames["gtt"])
 	})
 
 	t.Run("GetAllTools integrity", func(t *testing.T) {
 		allTools := GetAllTools()
-		assert.Greater(t, len(allTools), 20)
+		assert.Equal(t, 8, len(allTools))
 
 		// Check for duplicates and essential tools
 		toolNames := make(map[string]bool)
 		for _, tool := range allTools {
 			assert.NotNil(t, tool)
-			name := tool.Tool().Name
+			name := tool.Definition().Name
 			assert.NotEmpty(t, name)
 			assert.False(t, toolNames[name], "Duplicate tool: %s", name)
 			toolNames[name] = true
 		}
 
 		// Verify essential tools exist
-		essential := []string{"login", "get_profile", "place_order", "get_quotes"}
+		essential := []string{"portfolio", "orders", "gtt", "market", "alerts", "mutual_funds", "session", "help"}
 		for _, toolName := range essential {
 			assert.True(t, toolNames[toolName], "Essential tool missing: %s", toolName)
 		}
@@ -250,7 +252,7 @@ func TestRaceConditions(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				_ = ApplyPagination(data, params)
-				_ = ParsePaginationParams(map[string]interface{}{"from": 1, "limit": 2})
+				_, _ = ParsePaginationParams(map[string]interface{}{"from": 1, "limit": 2})
 			}()
 		}
 		wg.Wait()

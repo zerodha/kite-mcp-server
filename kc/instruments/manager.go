@@ -22,11 +22,15 @@ const (
 	defaultUpdateMinute   = 0 // 0 minutes
 	defaultRetryAttempts  = 3
 	defaultRetryDelay     = 3 * time.Second
+	maxCatalogBytes       = 512 << 20
+	maxCatalogRecords     = 1_000_000
 )
 
 var (
 	// instrumentsURL can be overridden for testing
 	instrumentsURL = defaultInstrumentsURL
+	// IST has no daylight saving transitions; avoid a runtime zoneinfo dependency.
+	istLocation = time.FixedZone("Asia/Kolkata", 5*60*60+30*60)
 )
 
 var (
@@ -51,7 +55,8 @@ type UpdateConfig struct {
 	RetryDelay time.Duration
 	// EnableScheduler enables automatic scheduled updates
 	EnableScheduler bool
-	// MemoryLimit is the maximum memory usage in bytes (0 = no limit)
+	// MemoryLimit optionally lowers the decoded catalog byte limit (0 = 512 MiB).
+	// This bounds input size, not the complete heap used by the resulting indexes.
 	MemoryLimit int64
 }
 
@@ -63,7 +68,7 @@ func DefaultUpdateConfig() *UpdateConfig {
 		RetryAttempts:   defaultRetryAttempts,
 		RetryDelay:      defaultRetryDelay,
 		EnableScheduler: true,
-		MemoryLimit:     0, // No limit by default
+		MemoryLimit:     0, // Use the default catalog input bound.
 	}
 }
 
@@ -89,6 +94,9 @@ type Manager struct {
 	// NSE=1, BSE=2 etc. This is extracted from instrument tokens
 	// as they're loaded.
 	segmentIDs map[string]uint32
+
+	optionChains         optionChainIndex
+	optionChainsLoadedAt time.Time
 
 	lastUpdated time.Time
 
@@ -131,29 +139,20 @@ func New(cfg Config) (*Manager, error) {
 	} else {
 		// Production mode - load from HTTP
 		if err := manager.UpdateInstruments(); err != nil {
+			manager.schedulerCancel()
+			close(manager.schedulerDone)
 			return nil, fmt.Errorf("failed to load initial data: %w", err)
 		}
 	}
+	manager.startSchedulerIfEnabled()
 
 	return manager, nil
-}
-
-// NewManager creates a new instruments manager that loads from the API
-// Deprecated: Use New(Config{Logger: logger}) instead
-func NewManager(logger *slog.Logger) *Manager {
-	return NewManagerWithConfig(DefaultUpdateConfig(), logger)
-}
-
-// NewManagerWithConfig creates a new instruments manager with the specified configuration
-// Does not load instruments automatically - call LoadInitialData() to load data
-// Deprecated: Use New(Config{UpdateConfig: config, Logger: logger}) instead
-func NewManagerWithConfig(config *UpdateConfig, logger *slog.Logger) *Manager {
-	return newManagerWithConfig(config, logger)
 }
 
 // newManagerWithConfig is the internal constructor used by both old and new APIs
 func newManagerWithConfig(config *UpdateConfig, logger *slog.Logger) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
+	configCopy := *config
 
 	m := &Manager{
 		isinToInstruments: make(map[string][]*Instrument),
@@ -162,36 +161,32 @@ func newManagerWithConfig(config *UpdateConfig, logger *slog.Logger) *Manager {
 		tokenToInstrument: make(map[uint32]*Instrument),
 		segmentIDs:        make(map[string]uint32),
 		lastUpdated:       time.Now(),
-		config:            config,
+		config:            &configCopy,
 		logger:            logger,
 		schedulerCtx:      ctx,
 		schedulerCancel:   cancel,
 		schedulerDone:     make(chan struct{}),
 	}
 
-	// Start scheduler if enabled
-	if config.EnableScheduler {
-		go m.startScheduler()
-	} else {
-		// Close the done channel immediately if scheduler is not enabled
-		close(m.schedulerDone)
-	}
-
 	return m
 }
 
-// LoadInitialData loads instruments data and should be called after manager creation
-func (m *Manager) LoadInitialData() error {
-	if err := m.UpdateInstruments(); err != nil {
-		m.logger.Error("Error loading initial instruments data", "error", err)
-		return err
+// startSchedulerIfEnabled starts the scheduler after the initial catalog has
+// loaded, so a scheduled refresh cannot race the initial load.
+func (m *Manager) startSchedulerIfEnabled() {
+	m.mutex.RLock()
+	enabled := m.config.EnableScheduler
+	m.mutex.RUnlock()
+	if enabled {
+		go m.startScheduler()
+		return
 	}
-	return nil
+	close(m.schedulerDone)
 }
 
 func isPreviousDayIST(t time.Time) bool {
 	// Define IST location (UTC+5:30)
-	ist, _ := time.LoadLocation("Asia/Kolkata")
+	ist := istLocation
 
 	// Convert current time to IST
 	nowIST := time.Now().In(ist)
@@ -240,9 +235,18 @@ func (m *Manager) updateInstrumentsWithRetry(force bool) error {
 	m.mutex.RUnlock()
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := m.schedulerCtx.Err(); err != nil {
+			return err
+		}
 		if attempt > 0 {
 			m.logger.Warn("Retrying instrument update", "attempt", attempt+1, "max_attempts", maxAttempts, "delay", retryDelay)
-			time.Sleep(retryDelay)
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-m.schedulerCtx.Done():
+				timer.Stop()
+				return m.schedulerCtx.Err()
+			case <-timer.C:
+			}
 		}
 
 		count, err := m.updateInstruments(force)
@@ -329,6 +333,8 @@ func (m *Manager) updateInstruments(force bool) (int, error) {
 		tokenToInstrument[inst.InstrumentToken] = inst
 	}
 
+	optionChains := buildOptionChainIndex(tokenToInstrument)
+
 	// Now that all processing is done, acquire the lock to update the maps
 	m.mutex.Lock()
 	m.isinToInstruments = isinToInstruments
@@ -336,7 +342,9 @@ func (m *Manager) updateInstruments(force bool) (int, error) {
 	m.idToToken = idToToken
 	m.tokenToInstrument = tokenToInstrument
 	m.segmentIDs = segmentIDs
+	m.optionChains = optionChains
 	m.lastUpdated = time.Now()
+	m.optionChainsLoadedAt = m.lastUpdated
 	instrumentCount := len(tokenToInstrument)
 	m.mutex.Unlock()
 
@@ -347,7 +355,7 @@ func (m *Manager) updateInstruments(force bool) (int, error) {
 func (m *Manager) loadFromURL() (map[uint32]*Instrument, error) {
 	m.logger.Debug("Creating HTTP request to fetch instruments", "url", instrumentsURL)
 	// HTTP GET request to instruments URL
-	req, err := http.NewRequest("GET", instrumentsURL, nil)
+	req, err := http.NewRequestWithContext(m.schedulerCtx, "GET", instrumentsURL, nil)
 	if err != nil {
 		m.logger.Error("Error creating HTTP request", "error", err)
 		return nil, fmt.Errorf("error creating request: %v", err)
@@ -371,6 +379,10 @@ func (m *Manager) loadFromURL() (map[uint32]*Instrument, error) {
 		return nil, fmt.Errorf("error fetching instruments: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("instruments endpoint returned HTTP %d", resp.StatusCode)
+	}
 
 	m.logger.Debug("Received HTTP response",
 		"status", resp.StatusCode,
@@ -399,7 +411,16 @@ func (m *Manager) parseInstrumentsJSON(reader io.Reader) (map[uint32]*Instrument
 
 	// Process JSONL formatted data
 	m.logger.Debug("Creating scanner for JSONL data")
-	scanner := bufio.NewScanner(reader)
+	m.mutex.RLock()
+	limit := int64(maxCatalogBytes)
+	if m.config.MemoryLimit > 0 && m.config.MemoryLimit < limit {
+		limit = m.config.MemoryLimit
+	}
+	m.mutex.RUnlock()
+	// Apply the limit after decompression so compressed responses cannot expand
+	// into an unbounded catalog. Read one extra byte to detect truncation.
+	bounded := &io.LimitedReader{R: reader, N: limit + 1}
+	scanner := bufio.NewScanner(bounded)
 
 	// Increase scanner buffer to handle large lines
 	const maxCapacity = 512 * 1024 // 512KB
@@ -411,6 +432,9 @@ func (m *Manager) parseInstrumentsJSON(reader io.Reader) (map[uint32]*Instrument
 	m.logger.Debug("Starting to scan JSON lines")
 	// Read and process each line as a separate JSON object
 	for scanner.Scan() {
+		if bounded.N == 0 {
+			return nil, fmt.Errorf("instruments response exceeds %d decoded bytes", limit)
+		}
 		line := scanner.Text()
 
 		// Skip empty lines
@@ -422,6 +446,15 @@ func (m *Manager) parseInstrumentsJSON(reader io.Reader) (map[uint32]*Instrument
 		if err := json.Unmarshal([]byte(line), &instrument); err != nil {
 			m.logger.Error("JSON unmarshal error", "error", err, "line", line)
 			return nil, fmt.Errorf("error parsing instrument JSON: %v (line: %s)", err, line)
+		}
+		if instrument.InstrumentToken == 0 || instrument.Tradingsymbol == "" || instrument.Exchange == "" || instrument.Segment == "" {
+			return nil, fmt.Errorf("invalid instrument record at line %d", count+1)
+		}
+		if instrument.ID == "" {
+			instrument.ID = instrument.Exchange + ":" + instrument.Tradingsymbol
+		}
+		if count >= maxCatalogRecords {
+			return nil, fmt.Errorf("instruments response exceeds %d records", maxCatalogRecords)
 		}
 
 		// Process each instrument
@@ -437,9 +470,25 @@ func (m *Manager) parseInstrumentsJSON(reader io.Reader) (map[uint32]*Instrument
 		m.logger.Error("Scanner error", "error", err)
 		return nil, fmt.Errorf("error reading instruments file: %v", err)
 	}
+	if bounded.N == 0 {
+		return nil, fmt.Errorf("instruments response exceeds %d decoded bytes", limit)
+	}
+	if count == 0 {
+		return nil, errors.New("instruments response contained no instrument records")
+	}
 
 	m.logger.Debug("Successfully parsed instruments", "count", len(mp))
 	return mp, nil
+}
+
+// Insert inserts a new instrument.
+// This method is thread-safe and acquires its own write lock.
+func (m *Manager) Insert(inst *Instrument) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.insertUnsafe(inst)
+	m.optionChains = buildOptionChainIndex(m.tokenToInstrument)
+	m.optionChainsLoadedAt = time.Now()
 }
 
 // LoadMap from tokenToInstrument map to the manager.
@@ -460,20 +509,46 @@ func (m *Manager) LoadMap(tokenToInstrument map[uint32]*Instrument) {
 			m.logger.Debug("LoadMap: progress", "inserted", count, "total", len(tokenToInstrument))
 		}
 	}
+	m.optionChains = buildOptionChainIndex(m.tokenToInstrument)
+	m.optionChainsLoadedAt = time.Now()
 	m.logger.Debug("LoadMap: completed", "count", count)
-}
-
-// Insert inserts a new instrument.
-// This method is thread-safe and acquires its own write lock.
-func (m *Manager) Insert(inst *Instrument) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.insertUnsafe(inst)
 }
 
 // insertUnsafe inserts a new instrument without acquiring locks.
 // This method must be called with the mutex already held.
 func (m *Manager) insertUnsafe(inst *Instrument) {
+	if inst == nil {
+		return
+	}
+	// The catalog owns its values. A caller retaining an inserted pointer must
+	// not be able to mutate live lookup data outside the manager's lock.
+	copy := *inst
+	inst = &copy
+	if previous := m.tokenToInstrument[inst.InstrumentToken]; previous != nil {
+		if m.idToInst[previous.ID] == previous {
+			delete(m.idToInst, previous.ID)
+			delete(m.idToToken, previous.ID)
+		}
+		if previous.Segment == segIndices {
+			alias := previous.Segment + ":" + previous.Tradingsymbol
+			if m.idToInst[alias] == previous {
+				delete(m.idToInst, alias)
+			}
+		}
+		if entries := m.isinToInstruments[previous.ISIN]; len(entries) != 0 {
+			kept := make([]*Instrument, 0, len(entries))
+			for _, entry := range entries {
+				if entry.InstrumentToken != previous.InstrumentToken {
+					kept = append(kept, entry)
+				}
+			}
+			if len(kept) == 0 {
+				delete(m.isinToInstruments, previous.ISIN)
+			} else {
+				m.isinToInstruments[previous.ISIN] = kept
+			}
+		}
+	}
 	// ISIN -> Instrument
 	if inst.ISIN != "" {
 		if _, ok := m.isinToInstruments[inst.ISIN]; !ok {
@@ -529,14 +604,19 @@ func (m *Manager) GetUpdateStats() UpdateStats {
 func (m *Manager) GetConfig() *UpdateConfig {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	return m.config
+	copy := *m.config
+	return &copy
 }
 
 // UpdateConfig updates the manager configuration
 func (m *Manager) UpdateConfig(config *UpdateConfig) {
+	if config == nil {
+		config = DefaultUpdateConfig()
+	}
+	copy := *config
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	m.config = config
+	m.config = &copy
 	m.logger.Info("Instruments manager configuration updated",
 		"update_hour", config.UpdateHour,
 		"update_minute", config.UpdateMinute,
@@ -583,79 +663,51 @@ func (m *Manager) startScheduler() {
 	m.logger.Info("Starting instruments update scheduler",
 		"update_time", fmt.Sprintf("%02d:%02d IST", updateHour, updateMinute))
 
-	ticker := time.NewTicker(5 * time.Minute) // Check every 5 minutes
-	defer ticker.Stop()
-
 	for {
+		m.mutex.RLock()
+		nextUpdate := nextScheduledUpdate(time.Now(), m.config.UpdateHour, m.config.UpdateMinute)
+		m.mutex.RUnlock()
+		timer := time.NewTimer(time.Until(nextUpdate))
+
 		select {
 		case <-m.schedulerCtx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			m.logger.Info("Instruments scheduler stopped")
 			return
 
-		case <-ticker.C:
-			if m.shouldUpdate() {
-				m.logger.Info("Starting scheduled instrument update")
-				if err := m.ForceUpdateInstruments(); err != nil {
-					m.logger.Error("Scheduled instrument update failed", "error", err)
-				} else {
-					m.logger.Info("Scheduled instrument update completed successfully")
-				}
+		case <-timer.C:
+			m.logger.Info("Starting scheduled instrument update")
+			if err := m.ForceUpdateInstruments(); err != nil {
+				m.logger.Error("Scheduled instrument update failed", "error", err)
+			} else {
+				m.logger.Info("Scheduled instrument update completed successfully")
 			}
 		}
 	}
 }
 
-// shouldUpdate checks if it's time for a scheduled update
-func (m *Manager) shouldUpdate() bool {
-	now := time.Now()
-	ist, _ := time.LoadLocation("Asia/Kolkata")
-	nowIST := now.In(ist)
-
-	// Safely read config values
-	m.mutex.RLock()
-	updateHour := m.config.UpdateHour
-	updateMinute := m.config.UpdateMinute
-	m.mutex.RUnlock()
-
-	// Check if it's the right time (hour and minute)
-	if nowIST.Hour() != updateHour || nowIST.Minute() != updateMinute {
-		return false
-	}
-
-	// Check if we already updated today
-	m.mutex.RLock()
-	lastUpdated := m.stats.LastUpdateTime
-	m.mutex.RUnlock()
-
-	if !lastUpdated.IsZero() {
-		lastUpdatedIST := lastUpdated.In(ist)
-
-		// If last update was today, don't update again
-		if nowIST.Year() == lastUpdatedIST.Year() &&
-			nowIST.YearDay() == lastUpdatedIST.YearDay() {
-			return false
-		}
-	}
-
-	return true
-}
-
 // getNextScheduledUpdate calculates the next scheduled update time
 func (m *Manager) getNextScheduledUpdate() time.Time {
-	ist, _ := time.LoadLocation("Asia/Kolkata")
-	now := time.Now().In(ist)
+	ist := istLocation
+	return nextScheduledUpdate(time.Now().In(ist), m.config.UpdateHour, m.config.UpdateMinute)
+}
 
-	// Get config with lock protection (this method is called while holding RLock already)
-	// So we don't need additional locking here as it's called from GetUpdateStats which already has RLock
-	nextUpdate := time.Date(now.Year(), now.Month(), now.Day(),
-		m.config.UpdateHour, m.config.UpdateMinute, 0, 0, ist)
-
-	// If the time has already passed today, schedule for tomorrow
-	if nextUpdate.Before(now) {
-		nextUpdate = nextUpdate.Add(24 * time.Hour)
+// nextScheduledUpdate returns the first configured daily update at or after now.
+// Keeping this calculation separate from the scheduler makes the scheduling behaviour
+// independent of process start time and easy to exercise with a fixed clock.
+func nextScheduledUpdate(now time.Time, hour, minute int) time.Time {
+	ist := istLocation
+	now = now.In(ist)
+	next := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, ist)
+	if next.Before(now) {
+		next = next.AddDate(0, 0, 1)
 	}
-
-	return nextUpdate
+	return next
 }
 
 // GetSegmentID returns the segment ID for the instrument token.

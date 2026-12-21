@@ -1,0 +1,68 @@
+{{ define "title" }}Kite MCP - Zerodha{{ end }}
+{{ define "head" }}<link rel="stylesheet" href="{{ .BasePath }}/_static/landing.css">{{ end }}
+{{ define "site-header" }}
+<header class="site-header"><nav class="site-nav" aria-label="Main navigation">
+  <a class="brand" href="{{ .BasePath }}/" aria-label="Zerodha Kite MCP home"><img src="{{ .BasePath }}/_static/zerodha-logo.svg" alt="Zerodha" width="130" height="18"></a>
+  <button class="nav-toggle outline" aria-expanded="false" aria-controls="landing-nav" aria-label="Toggle navigation" onclick="var open = this.getAttribute('aria-expanded') !== 'true'; this.setAttribute('aria-expanded', open); document.getElementById('landing-nav').classList.toggle('is-open', open)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+  <div class="nav-links" id="landing-nav"><a href="{{ .BasePath }}/guide/getting-started/">Documentation</a><a href="{{ .BasePath }}/reference/examples/">Examples</a><a href="https://github.com/zerodha/kite-mcp-server">GitHub</a></div>
+</nav></header>
+{{ end }}
+{{ define "sidebar" }}<!-- The landing page has no documentation sidebar. -->{{ end }}
+{{ define "content" }}
+<section class="landing-hero" aria-labelledby="hero-title">
+  <img class="hero-illustration" src="{{ .BasePath }}/_static/illustrations/kite-mcp-3.svg" width="595" height="361" alt="Kite connects your Zerodha account to your AI assistant" fetchpriority="high">
+  <h1 id="hero-title">Connect your Zerodha account<br class="desktop-break"> to AI assistants</h1>
+  <p class="hero-description">Explore your portfolio, P&amp;L, positions, margins, and market data.<br class="desktop-break"> No code. Just chat.</p>
+  <a class="button primary-cta" href="{{ .BasePath }}/guide/getting-started/">Get started</a>
+  <a class="hero-secondary" href="{{ .BasePath }}/reference/examples/">See what you can ask <span aria-hidden="true">→</span></a>
+</section>
+<section class="landing-section feature-section" aria-labelledby="account-title">
+  <div class="feature-visual"><img src="{{ .BasePath }}/_static/illustrations/kite-mcp-2.svg" alt="A conversation connects an AI assistant with a Kite account" width="303" height="261" loading="lazy"></div>
+  <div class="feature-copy">
+    <h2 id="account-title">Talk to your trading account</h2>
+    <p>Kite MCP connects your Zerodha account to AI assistants like ChatGPT, Claude, Cursor, and VS Code using the Model Context Protocol.</p>
+    <p>Review your holdings and positions, check account balances, or look up quotes and historical prices from the same conversation.</p>
+    <a href="{{ .BasePath }}/reference/tools/">Explore the tools <span aria-hidden="true">→</span></a>
+  </div>
+</section>
+<section class="landing-section conversations-section" aria-labelledby="conversations-title">
+  <div class="feature-copy">
+    <h2 id="conversations-title">Built for natural conversations</h2>
+    <p>Your assistant fetches account data, does the maths, and brings the results into your conversation.</p>
+    <p>In supported assistants, explore portfolio allocations, price charts, and instrument details in interactive views.</p>
+    <a href="{{ .BasePath }}/reference/examples/">Browse examples <span aria-hidden="true">→</span></a>
+  </div>
+  <div class="example-conversation" aria-label="Example questions to ask your assistant">
+    <span class="example-label">Try asking</span>
+    <p>What’s my portfolio’s P&amp;L today?</p>
+    <p>Show my portfolio allocation.</p>
+    <p>What’s the current price of HDFC Bank?</p>
+    <span class="example-caption">Example prompts. Responses use your connected account and available tools.</span>
+  </div>
+</section>
+<section class="landing-section feature-section security-section" aria-labelledby="security-title">
+  <div class="feature-visual"><img src="{{ .BasePath }}/_static/illustrations/kite-mcp-1.svg" alt="A shield and lock illustrate account security" width="397" height="256" loading="lazy"></div>
+  <div class="feature-copy">
+    <h2 id="security-title">Secure by design</h2>
+    <p>Sign in directly through Kite. Your Zerodha password is never shared with your AI assistant.</p>
+    <p>Review the access you authorise when connecting. Available tools depend on the server you connect to and the features your assistant supports.</p>
+    <a href="{{ .BasePath }}/guide/getting-started/#authentication">How authentication works <span aria-hidden="true">→</span></a>
+  </div>
+</section>
+<section class="landing-section clients-section" aria-labelledby="clients-title">
+  <div class="feature-copy">
+    <h2 id="clients-title">Works with your AI tools</h2>
+    <p>Choose your assistant, sign in with Kite, and start chatting. Our guides cover setup for each client.</p>
+    <div class="client-grid"><a href="{{ .BasePath }}/clients/chatgpt/">ChatGPT <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/claude-web/">Claude <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/claude-code/">Claude Code <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/codex/">Codex CLI <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/cursor/">Cursor <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/vscode/">VS Code <span aria-hidden="true">↗</span></a><a href="{{ .BasePath }}/clients/other/">More clients <span aria-hidden="true">→</span></a></div>
+  </div>
+  <div class="feature-visual"><img src="{{ .BasePath }}/_static/illustrations/kite-mcp-5.webp" alt="Kite connected to Claude, Cursor, VS Code, and Windsurf" width="698" height="534" loading="lazy"></div>
+</section>
+<section class="landing-section setup-section" aria-labelledby="setup-title">
+  <h2 id="setup-title">Connect in a few simple steps</h2>
+  <div class="setup-grid"><div><span class="step-number">01</span><h3>Choose your client</h3><p>Follow the setup guide for your preferred MCP-compatible assistant.</p></div><div><span class="step-number">02</span><h3>Sign in with Kite</h3><p>Review the requested access and authenticate directly with Zerodha.</p></div><div><span class="step-number">03</span><h3>Start a conversation</h3><p>Ask about your holdings, explore market data, or review your positions.</p></div></div>
+  <div class="connect-note"><h3>Powered by Kite Connect</h3><p>Built on <a href="https://kite.trade">Kite Connect APIs</a>, with documentation and examples to help you get started.</p><a href="{{ .BasePath }}/guide/getting-started/">Read the setup guide <span aria-hidden="true">→</span></a></div>
+</section>
+{{ end }}
+{{ define "site-footer" }}
+<footer class="landing-footer" role="contentinfo"><div class="footer-inner"><div><a href="https://zerodha.com"><img src="{{ .BasePath }}/_static/zerodha-logo.svg" alt="Zerodha" width="130" height="18"></a><p>Kite MCP<br>Connect your account to your AI tools.</p><small>© Zerodha Broking Ltd.</small></div><div><h2>Get started</h2><a href="{{ .BasePath }}/guide/getting-started/">Quick start</a><a href="{{ .BasePath }}/clients/chatgpt/">ChatGPT</a><a href="{{ .BasePath }}/clients/claude-web/">Claude</a></div><div><h2>Resources</h2><a href="{{ .BasePath }}/reference/tools/">Tools reference</a><a href="{{ .BasePath }}/reference/faq/">FAQs</a><a href="https://github.com/zerodha/kite-mcp-server">Source on GitHub</a></div><div><h2>Zerodha</h2><a href="https://kite.zerodha.com">Kite</a><a href="https://kite.trade">Kite Connect</a><a href="https://support.zerodha.com">Support</a></div></div><p class="footer-disclaimer">AI assistants can make mistakes. Verify market data and review orders before acting. Investments in securities market are subject to market risks; read all the related documents carefully before investing.</p></footer>
+{{ end }}

@@ -1,11 +1,14 @@
 package metrics
 
 import (
-	"bytes"
 	"fmt"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func TestDailyMetrics(t *testing.T) {
@@ -14,150 +17,179 @@ func TestDailyMetrics(t *testing.T) {
 		AutoCleanup: false,
 	})
 
-	today := time.Now().UTC().Format("2006-01-02")
-
 	// Test daily increment methods
 	m.IncrementDaily("tool_calls_quotes")
 	m.IncrementDaily("tool_calls_quotes")
 	m.IncrementDailyBy("tool_calls_login", 3)
 	m.IncrementDaily("tool_errors_quotes_api_error")
 
-	// Test regular increment (non-daily)
-	m.Increment("legacy_counter")
+	// Test that metrics were created by checking HTTP handler output
+	handler := m.HTTPHandler()
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	w := httptest.NewRecorder()
+	handler(w, req)
 
-	// Check internal storage with date suffix
-	expectedQuotesKey := fmt.Sprintf("tool_calls_quotes_%s", today)
-	expectedLoginKey := fmt.Sprintf("tool_calls_login_%s", today)
-	expectedErrorKey := fmt.Sprintf("tool_errors_quotes_api_error_%s", today)
+	output := w.Body.String()
 
-	if got := m.GetCounterValue(expectedQuotesKey); got != 2 {
-		t.Errorf("Expected tool_calls_quotes_%s = 2, got %d", today, got)
+	today := time.Now().UTC().Format("2006-01-02")
+
+	expectedMetrics := []struct {
+		name  string
+		value string
+	}{
+		{"tool_calls_quotes", "2"},            // incremented twice
+		{"tool_calls_login", "3"},             // incremented by 3
+		{"tool_errors_quotes_api_error", "1"}, // incremented once
 	}
 
-	if got := m.GetCounterValue(expectedLoginKey); got != 3 {
-		t.Errorf("Expected tool_calls_login_%s = 3, got %d", today, got)
-	}
-
-	if got := m.GetCounterValue(expectedErrorKey); got != 1 {
-		t.Errorf("Expected tool_errors_quotes_api_error_%s = 1, got %d", today, got)
-	}
-
-	if got := m.GetCounterValue("legacy_counter"); got != 1 {
-		t.Errorf("Expected legacy_counter = 1, got %d", got)
+	for _, metric := range expectedMetrics {
+		expectedPattern := fmt.Sprintf(`%s{date="%s",service="test-service"} %s`, metric.name, today, metric.value)
+		if !strings.Contains(output, expectedPattern) {
+			t.Errorf("Expected output to contain: %s\nGot: %s", expectedPattern, output)
+		}
 	}
 }
 
-func TestDailyMetricsPrometheusOutput(t *testing.T) {
+func TestDailyMetricsWithLabels(t *testing.T) {
 	m := New(Config{
 		ServiceName: "test-service",
 		AutoCleanup: false,
 	})
 
+	m.IncrementDailyWithLabels("tool_calls", map[string]string{
+		"tool":         "quotes",
+		"session_type": "mcp",
+	})
+	m.IncrementDailyWithLabels("tool_calls", map[string]string{
+		"tool":         "quotes",
+		"session_type": "mcp",
+	})
+
+	m.IncrementDailyWithLabels("tool_errors", map[string]string{
+		"tool":         "quotes",
+		"error_type":   "api_error",
+		"session_type": "mcp",
+	})
+
+	handler := m.HTTPHandler()
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	w := httptest.NewRecorder()
+	handler(w, req)
+
+	output := w.Body.String()
 	today := time.Now().UTC().Format("2006-01-02")
 
-	// Add some daily metrics
-	m.IncrementDaily("tool_calls_quotes")
-	m.IncrementDaily("tool_calls_quotes")
-	m.IncrementDaily("tool_errors_quotes_api_error")
-
-	// Add a regular metric
-	m.Increment("legacy_counter")
-
-	// Generate Prometheus output
-	var buf bytes.Buffer
-	m.WritePrometheus(&buf)
-	output := buf.String()
-
-	// Check that daily metrics have date labels
-	expectedQuotesLine := fmt.Sprintf(`tool_calls_quotes_total{date="%s",service="test-service"} 2`, today)
-	expectedErrorLine := fmt.Sprintf(`tool_errors_quotes_api_error_total{date="%s",service="test-service"} 1`, today)
-	expectedLegacyLine := `legacy_counter_total{service="test-service"} 1`
-
-	if !strings.Contains(output, expectedQuotesLine) {
-		t.Errorf("Expected output to contain: %s\nGot: %s", expectedQuotesLine, output)
+	expectedPatterns := []struct {
+		description string
+		pattern     string
+	}{
+		{
+			"tool calls with correct value and labels",
+			fmt.Sprintf(`tool_calls_total{date="%s",service="test-service",session_type="mcp",tool="quotes"} 2`, today),
+		},
+		{
+			"tool errors with correct value and labels",
+			fmt.Sprintf(`tool_errors_total{date="%s",error_type="api_error",service="test-service",session_type="mcp",tool="quotes"} 1`, today),
+		},
 	}
 
-	if !strings.Contains(output, expectedErrorLine) {
-		t.Errorf("Expected output to contain: %s\nGot: %s", expectedErrorLine, output)
-	}
-
-	if !strings.Contains(output, expectedLegacyLine) {
-		t.Errorf("Expected output to contain: %s\nGot: %s", expectedLegacyLine, output)
+	for _, expected := range expectedPatterns {
+		if !strings.Contains(output, expected.pattern) {
+			t.Errorf("Expected output to contain %s: %s\nFull output: %s", expected.description, expected.pattern, output)
+		}
 	}
 }
 
-func TestIsDailyMetric(t *testing.T) {
-	m := New(Config{ServiceName: "test"})
+func TestInstrumentSearchMetrics(t *testing.T) {
+	m := New(Config{ServiceName: "test-service"})
+	m.IncrementDailyWithLabels("instruments_search_mode", map[string]string{"mode": "get_by_id"})
+	m.IncrementDailyWithLabels("instruments_search_verbosity", map[string]string{"verbosity": "compact"})
+	m.IncrementDailyWithLabelsBy("instruments_search_results", map[string]string{
+		"mode":      "get_by_id",
+		"verbosity": "compact",
+		"count":     "3",
+	}, 3)
 
-	tests := []struct {
-		key      string
-		expected bool
-	}{
-		{"tool_calls_quotes_2025-08-05", true},
-		{"tool_errors_login_session_error_2025-12-31", true},
-		{"legacy_counter", false},
-		{"tool_calls_quotes", false},
-		{"tool_calls_quotes_20250805", false}, // Wrong date format
-		{"tool_calls_quotes_2025-8-5", false}, // Wrong date format
-		{"", false},
-		{"_2025-08-05", false}, // Empty base name
-	}
+	w := httptest.NewRecorder()
+	m.HTTPHandler()(w, httptest.NewRequest("GET", "/metrics", nil))
 
-	for _, tt := range tests {
-		t.Run(tt.key, func(t *testing.T) {
-			if got := m.isDailyMetric(tt.key); got != tt.expected {
-				t.Errorf("isDailyMetric(%q) = %v, want %v", tt.key, got, tt.expected)
-			}
-		})
+	today := time.Now().UTC().Format("2006-01-02")
+	for _, expected := range []string{
+		fmt.Sprintf(`instruments_search_mode_total{date="%s",mode="get_by_id",service="test-service"} 1`, today),
+		fmt.Sprintf(`instruments_search_verbosity_total{date="%s",service="test-service",verbosity="compact"} 1`, today),
+		fmt.Sprintf(`instruments_search_results_total{count="3",date="%s",mode="get_by_id",service="test-service",verbosity="compact"} 3`, today),
+	} {
+		if !strings.Contains(w.Body.String(), expected) {
+			t.Errorf("expected metric %q in:\n%s", expected, w.Body.String())
+		}
 	}
 }
 
-func TestParseDailyMetric(t *testing.T) {
-	m := New(Config{ServiceName: "test"})
+func TestTrackDailyUserExportsLatestCountUnderConcurrency(t *testing.T) {
+	m := New(Config{ServiceName: "test-service"})
+	const users = 500
 
-	tests := []struct {
-		key          string
-		expectedBase string
-		expectedDate string
-	}{
-		{"tool_calls_quotes_2025-08-05", "tool_calls_quotes", "2025-08-05"},
-		{"tool_errors_login_session_error_2025-12-31", "tool_errors_login_session_error", "2025-12-31"},
-		{"legacy_counter", "", ""},             // Not a daily metric
-		{"tool_calls_quotes_20250805", "", ""}, // Wrong date format
+	var wg sync.WaitGroup
+	wg.Add(users)
+	for i := 0; i < users; i++ {
+		go func(i int) {
+			defer wg.Done()
+			m.TrackDailyUser(fmt.Sprintf("user-%d", i))
+		}(i)
 	}
+	wg.Wait()
 
-	for _, tt := range tests {
-		t.Run(tt.key, func(t *testing.T) {
-			gotBase, _, gotDate := m.parseDailyMetric(tt.key)
-			if gotBase != tt.expectedBase || gotDate != tt.expectedDate {
-				t.Errorf("parseDailyMetric(%q) = (%q, %q), want (%q, %q)",
-					tt.key, gotBase, gotDate, tt.expectedBase, tt.expectedDate)
-			}
-		})
+	if got := m.GetTodayUserCount(); got != users {
+		t.Fatalf("unique user count = %d, want %d", got, users)
 	}
-
-	// Test session type parsing
-	sessionTypeTests := []struct {
-		key             string
-		expectedBase    string
-		expectedSession string
-		expectedDate    string
-	}{
-		{"tool_calls_quotes_sse_2025-08-05", "tool_calls_quotes", "sse", "2025-08-05"},
-		{"tool_calls_quotes_mcp_2025-08-05", "tool_calls_quotes", "mcp", "2025-08-05"},
-		{"tool_calls_quotes_stdio_2025-08-05", "tool_calls_quotes", "stdio", "2025-08-05"},
-		{"tool_calls_quotes_unknown_2025-08-05", "tool_calls_quotes", "unknown", "2025-08-05"},
-		{"tool_calls_quotes_2025-08-05", "tool_calls_quotes", "", "2025-08-05"}, // No session type
-		{"tool_errors_login_session_error_sse_2025-12-31", "tool_errors_login_session_error", "sse", "2025-12-31"},
+	w := httptest.NewRecorder()
+	m.HTTPHandler()(w, httptest.NewRequest("GET", "/metrics", nil))
+	today := time.Now().UTC().Format("2006-01-02")
+	expected := fmt.Sprintf(`daily_unique_users_total{date="%s",service="test-service"} %d`, today, users)
+	if !strings.Contains(w.Body.String(), expected) {
+		t.Errorf("expected metric %q in:\n%s", expected, w.Body.String())
 	}
+}
 
-	for _, tt := range sessionTypeTests {
-		t.Run(tt.key+"_session_type", func(t *testing.T) {
-			gotBase, gotSession, gotDate := m.parseDailyMetric(tt.key)
-			if gotBase != tt.expectedBase || gotSession != tt.expectedSession || gotDate != tt.expectedDate {
-				t.Errorf("parseDailyMetric(%q) = (%q, %q, %q), want (%q, %q, %q)",
-					tt.key, gotBase, gotSession, gotDate, tt.expectedBase, tt.expectedSession, tt.expectedDate)
-			}
-		})
+func TestCleanupRemovesExpiredMetricSeries(t *testing.T) {
+	m := New(Config{ServiceName: "test-service", CleanupRetentionDays: 5})
+	oldDate := time.Now().UTC().AddDate(0, 0, -10).Format("2006-01-02")
+	boundaryDate := time.Now().UTC().AddDate(0, 0, -5).Format("2006-01-02")
+	m.toolCallsVec.WithLabelValues("market", "mcp", oldDate, m.serviceName).Inc()
+	m.toolErrorsVec.WithLabelValues("market", "api", "mcp", oldDate, m.serviceName).Inc()
+	m.searchModeVec.WithLabelValues("search", oldDate, m.serviceName).Inc()
+	m.searchVerbosityVec.WithLabelValues("full", oldDate, m.serviceName).Inc()
+	m.searchResultsVec.WithLabelValues("search", "full", "100", oldDate, m.serviceName).Inc()
+	m.dailyUsersVec.WithLabelValues(oldDate, m.serviceName).Set(1)
+	m.dailyUsersVec.WithLabelValues(boundaryDate, m.serviceName).Set(2)
+	oldCounter := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "daily_test", Help: "Daily count for daily_test", ConstLabels: prometheus.Labels{"date": oldDate, "service": m.serviceName},
+	})
+	m.registry.MustRegister(oldCounter)
+	m.genericCounters.Store("daily_test_"+oldDate, oldCounter)
+	m.dailyCounterDates.Store("daily_test_"+oldDate, oldDate)
+	m.IncrementDaily("daily_test")
+	m.Increment("lifetime_test")
+	m.TrackDailyUser("current-user")
+
+	if err := m.CleanupOldData(); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	m.HTTPHandler()(w, httptest.NewRequest("GET", "/metrics", nil))
+	output := w.Body.String()
+	if strings.Contains(output, oldDate) {
+		t.Fatalf("expired series retained: %s", output)
+	}
+	for _, retained := range []string{boundaryDate, "daily_test{", "lifetime_test{", time.Now().UTC().Format("2006-01-02")} {
+		if !strings.Contains(output, retained) {
+			t.Errorf("missing retained metric %q in %s", retained, output)
+		}
+	}
+	if _, ok := m.genericCounters.Load("daily_test_" + oldDate); ok {
+		t.Error("expired dynamic counter retained in memory")
+	}
+	if _, ok := m.dailyCounterDates.Load("daily_test_" + oldDate); ok {
+		t.Error("expired dynamic counter date retained in memory")
 	}
 }

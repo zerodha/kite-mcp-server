@@ -3,8 +3,12 @@ package app
 import (
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 // testLogger creates a discard logger for tests
@@ -49,13 +53,38 @@ func TestLoadConfig_MissingAPISecret(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_ValidCredentials(t *testing.T) {
-	// Set both API key and secret
+func TestLoadConfig_MissingJWTSecret(t *testing.T) {
+	// Set API key and secret but not JWT secret
 	_ = os.Setenv("KITE_API_KEY", "test_key")
 	_ = os.Setenv("KITE_API_SECRET", "test_secret")
+	_ = os.Unsetenv("JWT_SECRET")
 	defer func() {
 		_ = os.Unsetenv("KITE_API_KEY")
 		_ = os.Unsetenv("KITE_API_SECRET")
+	}()
+
+	app := NewApp(testLogger())
+	err := app.LoadConfig()
+
+	if err == nil {
+		t.Error("Expected error when JWT secret is missing")
+	}
+
+	expectedMsg := "JWT_SECRET must be at least 32 bytes (got 0)"
+	if err.Error() != expectedMsg {
+		t.Errorf("Expected error message '%s', got '%s'", expectedMsg, err.Error())
+	}
+}
+
+func TestLoadConfig_ValidCredentials(t *testing.T) {
+	// Set both API key, secret, and JWT secret
+	_ = os.Setenv("KITE_API_KEY", "test_key")
+	_ = os.Setenv("KITE_API_SECRET", "test_secret")
+	_ = os.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	defer func() {
+		_ = os.Unsetenv("KITE_API_KEY")
+		_ = os.Unsetenv("KITE_API_SECRET")
+		_ = os.Unsetenv("JWT_SECRET")
 	}()
 
 	app := NewApp(testLogger())
@@ -80,11 +109,15 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	_ = os.Unsetenv("APP_MODE")
 	_ = os.Unsetenv("APP_PORT")
 	_ = os.Unsetenv("APP_HOST")
+	t.Setenv("OAUTH_TOKEN_TTL", "")
+	t.Setenv("MCP_SESSION_TIMEOUT", "")
 	_ = os.Setenv("KITE_API_KEY", "test_key")
 	_ = os.Setenv("KITE_API_SECRET", "test_secret")
+	_ = os.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
 	defer func() {
 		_ = os.Unsetenv("KITE_API_KEY")
 		_ = os.Unsetenv("KITE_API_SECRET")
+		_ = os.Unsetenv("JWT_SECRET")
 	}()
 
 	app := NewApp(testLogger())
@@ -95,10 +128,6 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	}
 
 	// Verify defaults
-	if app.Config.AppMode != DefaultAppMode {
-		t.Errorf("Expected default app mode '%s', got '%s'", DefaultAppMode, app.Config.AppMode)
-	}
-
 	if app.Config.AppPort != DefaultPort {
 		t.Errorf("Expected default port '%s', got '%s'", DefaultPort, app.Config.AppPort)
 	}
@@ -106,24 +135,93 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	if app.Config.AppHost != DefaultHost {
 		t.Errorf("Expected default host '%s', got '%s'", DefaultHost, app.Config.AppHost)
 	}
+
+	// Verify OAuth issuer default
+	expectedIssuer := "http://" + DefaultHost + ":" + DefaultPort
+	if app.Config.OAuthIssuer != expectedIssuer {
+		t.Errorf("Expected OAuth issuer '%s', got '%s'", expectedIssuer, app.Config.OAuthIssuer)
+	}
+
+	if app.Config.OAuthTokenTTL != DefaultOAuthTokenTTL {
+		t.Errorf("Expected default OAuth token TTL %q, got %q", DefaultOAuthTokenTTL, app.Config.OAuthTokenTTL)
+	}
+
+	if app.Config.MCPSessionTimeout != DefaultMCPSessionTimeout {
+		t.Errorf("Expected default MCP session timeout %q, got %q", DefaultMCPSessionTimeout, app.Config.MCPSessionTimeout)
+	}
 }
 
-func TestStartServer_InvalidMode(t *testing.T) {
-	app := &App{
-		Config: &Config{
-			AppMode: "invalid_mode",
-		},
+func TestLoadConfig_OAuthTokenTTL(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("OAUTH_TOKEN_TTL", "12h")
+
+	app := NewApp(testLogger())
+	if err := app.LoadConfig(); err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
 	}
+	if app.Config.OAuthTokenTTL != "12h" {
+		t.Errorf("Expected OAuth token TTL %q, got %q", "12h", app.Config.OAuthTokenTTL)
+	}
+}
 
-	err := app.startServer(nil, nil, nil, "")
+func TestLoadConfig_InvalidOAuthTokenTTL(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("OAUTH_TOKEN_TTL", "tomorrow")
 
+	app := NewApp(testLogger())
+	err := app.LoadConfig()
 	if err == nil {
-		t.Error("Expected error for invalid APP_MODE")
+		t.Fatal("Expected error for invalid OAuth token TTL")
 	}
+	if got, want := err.Error(), "invalid OAUTH_TOKEN_TTL: time: invalid duration \"tomorrow\""; got != want {
+		t.Errorf("Expected error %q, got %q", want, got)
+	}
+}
 
-	expectedMsg := "invalid APP_MODE: invalid_mode"
-	if err.Error() != expectedMsg {
-		t.Errorf("Expected error message '%s', got '%s'", expectedMsg, err.Error())
+func TestLoadConfig_OAuthTokenTTLCannotExceedGrant(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("OAUTH_TOKEN_TTL", "169h")
+
+	err := NewApp(testLogger()).LoadConfig()
+	if err == nil {
+		t.Fatal("expected an error for a token longer than the seven-day grant")
+	}
+}
+
+func TestLoadConfig_MCPSessionTimeout(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("MCP_SESSION_TIMEOUT", "45m")
+
+	app := NewApp(testLogger())
+	if err := app.LoadConfig(); err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+	if app.Config.MCPSessionTimeout != "45m" {
+		t.Errorf("Expected MCP session timeout %q, got %q", "45m", app.Config.MCPSessionTimeout)
+	}
+}
+
+func TestLoadConfig_InvalidMCPSessionTimeout(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("MCP_SESSION_TIMEOUT", "tomorrow")
+
+	app := NewApp(testLogger())
+	err := app.LoadConfig()
+	if err == nil {
+		t.Fatal("Expected error for invalid MCP session timeout")
+	}
+	if got, want := err.Error(), "invalid MCP_SESSION_TIMEOUT: time: invalid duration \"tomorrow\""; got != want {
+		t.Errorf("Expected error %q, got %q", want, got)
 	}
 }
 
@@ -155,45 +253,108 @@ func TestSetVersion(t *testing.T) {
 	}
 }
 
-func TestBuildPublicBaseURL(t *testing.T) {
-	tests := []struct {
-		name   string
-		config Config
-		want   string
-	}{
-		{
-			name:   "uses explicit public base url and trims trailing slash",
-			config: Config{PublicBaseURL: "https://mcp.kite.trade/", AppHost: "0.0.0.0", AppPort: "8080"},
-			want:   "https://mcp.kite.trade",
-		},
-		{
-			name:   "localhost derives http url",
-			config: Config{AppHost: "localhost", AppPort: "8080"},
-			want:   "http://localhost:8080",
-		},
-		{
-			name:   "bind all interfaces falls back to localhost",
-			config: Config{AppHost: "0.0.0.0", AppPort: "8080"},
-			want:   "http://localhost:8080",
-		},
-		{
-			name:   "non local host derives https url",
-			config: Config{AppHost: "mcp.kite.trade", AppPort: "8080"},
-			want:   "https://mcp.kite.trade:8080",
-		},
-		{
-			name:   "default https port is omitted",
-			config: Config{AppHost: "mcp.kite.trade", AppPort: "443"},
-			want:   "https://mcp.kite.trade",
-		},
+func TestServeHTTPServerReturnsListenError(t *testing.T) {
+	app := NewApp(testLogger())
+	err := app.serveHTTPServer(&http.Server{Addr: "127.0.0.1:invalid-port"})
+	if err == nil {
+		t.Fatal("expected listen error")
 	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			app := &App{Config: &tt.config}
-			if got := app.buildPublicBaseURL(); got != tt.want {
-				t.Errorf("Expected public base URL %q, got %q", tt.want, got)
+func TestLoadConfigAcceptsSevenDayToken(t *testing.T) {
+	t.Setenv("KITE_API_KEY", "test_key")
+	t.Setenv("KITE_API_SECRET", "test_secret")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-bytes-minimum")
+	t.Setenv("OAUTH_TOKEN_TTL", "168h")
+	if err := NewApp(testLogger()).LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadConfigIssuerOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		issuer string
+		valid  bool
+	}{
+		{"https://mcp.example", true},
+		{"https://mcp.example/", true},
+		{"HTTPS://mcp.example", true},
+		{"http://localhost:8080", true},
+		{"http://[::1]:8080", true},
+		{"https://user:password@mcp.example", false},
+		{"https://mcp.example/prefix", false},
+		{"https://mcp.example?", false},
+		{"https://mcp.example?token=secret", false},
+		{"https://mcp.example#", false},
+		{"https://mcp.example#fragment", false},
+		{"https://mcp.example:", false},
+		{"https://mcp.example:99999", false},
+		{"file:///tmp/server", false},
+		{"mcp.example", false},
+	} {
+		t.Run(tc.issuer, func(t *testing.T) {
+			app := NewApp(testLogger())
+			app.Config = &Config{KiteAPIKey: "key", KiteAPISecret: "secret", JWTSecret: strings.Repeat("s", 32), OAuthIssuer: tc.issuer}
+			if err := app.LoadConfig(); (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, error=%v", tc.valid, err)
+			}
+			if tc.valid && strings.HasSuffix(app.Config.OAuthIssuer, "/") {
+				t.Fatal("issuer kept a trailing slash, which produces incorrect endpoint URLs")
 			}
 		})
+	}
+}
+
+func TestDefaultIssuerSupportsIPv6(t *testing.T) {
+	app := NewApp(testLogger())
+	app.Config = &Config{KiteAPIKey: "key", KiteAPISecret: "secret", JWTSecret: strings.Repeat("s", 32), AppHost: "::1", AppPort: "8080"}
+	if err := app.LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.buildServerURL(); got != "[::1]:8080" {
+		t.Fatalf("invalid listener address: %q", got)
+	}
+	if got := app.Config.OAuthIssuer; got != "http://[::1]:8080" {
+		t.Fatalf("invalid issuer: %q", got)
+	}
+}
+
+func TestShutdownWaitsForActiveRequests(t *testing.T) {
+	app := NewApp(testLogger())
+	started, release, draining := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	srv.Config.RegisterOnShutdown(func() { close(draining) })
+	stop := app.setupGracefulShutdown(srv.Config)
+	defer stop()
+	response := make(chan error, 1)
+	go func() {
+		r, err := srv.Client().Get(srv.URL)
+		if r != nil {
+			_ = r.Body.Close()
+		}
+		response <- err
+	}()
+	<-started
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	<-draining
+	select {
+	case <-done:
+		t.Error("shutdown returned while an active request still needed services")
+	default:
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown failed to finish after requests drained")
+	}
+	if err := <-response; err != nil {
+		t.Fatal(err)
 	}
 }
