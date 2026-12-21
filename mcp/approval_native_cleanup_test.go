@@ -62,7 +62,7 @@ func TestNativeLogoutReclaimsPersistedApprovals(t *testing.T) {
 
 	f.manager.SessionManager().StopCleanupRoutine()
 	require.NoError(t, state.Close())
-	f, state = sqliteApprovalFixture(t, path)
+	_, state = sqliteApprovalFixture(t, path)
 	store = &tradeApprovals{state: state, pending: storage.NewMemory[string, pendingTradeApproval]()}
 	require.NoError(t, store.restoreState())
 	_, exists = store.pending.Lookup(first.RequestState)
