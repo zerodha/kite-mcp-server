@@ -4,7 +4,7 @@
 # Note: All build and test commands use CGO_ENABLED=0 for static binaries
 # and better cross-platform compatibility
 #
-# Build and test with Go 1.26.10+ (the minimum is enforced by go.mod)
+# Build and test with Go 1.26.12+ (the minimum is enforced by go.mod)
 
 # Configuration variables
 BINARY_NAME := "kite-mcp.bin"

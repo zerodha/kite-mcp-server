@@ -1,6 +1,6 @@
 module github.com/zerodha/kite-mcp-server
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/gofrs/flock v0.12.1
