@@ -257,7 +257,7 @@ func (*OrdersTool) Handler(manager *kc.Manager) ToolHandler {
 						handler.manager.Logger.Error("Failed to place order", "error", err)
 						return NewToolResultError("Kite API failed to place order: " + err.Error()), nil
 					}
-					return handler.MarshalResponse(resp, "orders_place")
+					return handler.MarshalResponse(newPlacedOrder(resp), "orders_place")
 				})
 			})
 

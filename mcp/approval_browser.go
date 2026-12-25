@@ -17,6 +17,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	kiteconnect "github.com/zerodha/gokiteconnect/v4"
 	"github.com/zerodha/kite-mcp-server/internal/audit"
 	"github.com/zerodha/kite-mcp-server/internal/storage"
 	"github.com/zerodha/kite-mcp-server/kc"
@@ -506,10 +507,18 @@ func (b *BrowserApprovals) orderPageLocked(p *browserOrder) browserOrderPage {
 	if p.status == "submitted" && p.result != nil {
 		for _, content := range p.result.Content {
 			if text, ok := content.(*sdk.TextContent); ok {
-				var result map[string]any
+				var result kiteconnect.OrderResponse
 				if json.Unmarshal([]byte(text.Text), &result) == nil {
-					if id, ok := result["order_id"].(string); ok && id != "" {
-						data.Sections = append(data.Sections, browserOrderSection{Title: "Submission result", Rows: []browserOrderRow{{Label: "Order ID", Value: id}}})
+					var rows []browserOrderRow
+					if result.OrderID != "" {
+						rows = append(rows, browserOrderRow{Label: "Order ID", Value: result.OrderID})
+					}
+					rows = append(rows, autosliceRows(result.Children)...)
+					if len(rows) > 0 {
+						data.Sections = append(data.Sections, browserOrderSection{Title: "Submission result", Rows: rows})
+					}
+					if title, message := autosliceProblem(result.Children); message != "" {
+						data.Title, data.Message = title, message
 					}
 				}
 			}
