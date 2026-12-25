@@ -79,11 +79,15 @@ export class OptionChain {
     this.busy=true;this.quoteMessage='Requesting option quotes…';this.render();
     try{
       const next=new Map();
+      let receivedBatch=false;
       for(let from=0;from<requested.length;from+=500){
-        const payload=await this.requests.run('chain-quotes','market',{mode:'quote',instruments:requested.slice(from,from+500)});
+        const payload=await this.requests.run('chain-quotes','market',{mode:'quote',instruments:requested.slice(from,from+500)},{allowEmptyQuoteBatch:true});
         if(generation!==this.generation)return;
+        if(payload===null)continue;
+        receivedBatch=true;
         for(const quote of rowsFor(payload)){const id=instrumentRef(quote)?.id;if(id&&finite(quote.last_price))next.set(id,quote);}
       }
+      if(!receivedBatch)throw new Error('No market data found for the requested instruments');
       this.quotes=next;
       const timestamps=[...new Set([...next.values()].map(q=>q.timestamp||q.quote_timestamp).filter(Boolean))].sort();
       const missing=instruments.filter(id=>!next.has(id));

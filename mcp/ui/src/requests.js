@@ -20,6 +20,20 @@ function resultKey(result) {
   return `${text.length}:${first>>>0}:${second>>>0}`;
 }
 
+// The market tool marks an entirely missing batch as an error, but includes
+// data and the missing IDs. Do not treat ordinary API or transport failures
+// as empty batches.
+function isEmptyQuoteBatch(result, instruments) {
+  if(!result.isError || !Array.isArray(instruments) || !instruments.length)return false;
+  let payload;
+  try{payload=readResult({...result,isError:false});}catch{return false;}
+  const {data,meta,error}=payload||{};
+  return typeof error==='string' && data && typeof data==='object' && !Array.isArray(data) && !Object.keys(data).length &&
+    meta?.returned_count===0 && meta.requested_count===instruments.length && meta.partial===false &&
+    Array.isArray(meta.missing_instruments) && meta.missing_instruments.length===instruments.length &&
+    instruments.every((id,i)=>meta.missing_instruments[i]===id);
+}
+
 // Notification fingerprints outlive request slots: a host may echo input/result
 // after the response or after cancellation. Keep a bounded history for this app.
 export class PanelRequests {
@@ -78,7 +92,7 @@ export class PanelRequests {
     if(signal.aborted)throw new DOMException('Superseded request','AbortError');
     return this.call(params,options);
   }
-  async run(slot,name,args) {
+  async run(slot,name,args,{allowEmptyQuoteBatch=false}={}) {
     if(!this.canCall())throw new Error('This app cannot load more data here. Ask for it in chat.');
     if(!readModes[name]?.has(args.mode))throw new Error('Only supported read-only tool modes are allowed.');
     this.cancel(slot);
@@ -90,6 +104,7 @@ export class PanelRequests {
       // Remember even a cancelled response so a late metadata-free echo is safe.
       this.rememberResult(result,args);
       if(this.slots.get(slot)!==operation||operation.controller.signal.aborted)throw new DOMException('Superseded request','AbortError');
+      if(allowEmptyQuoteBatch && name==='market' && args.mode==='quote' && isEmptyQuoteBatch(result,args.instruments))return null;
       return readResult(result);
     }finally { if(this.slots.get(slot)===operation)this.slots.delete(slot); }
   }
