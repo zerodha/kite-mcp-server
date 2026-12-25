@@ -137,6 +137,11 @@ Results that reach the approval step report `approval_method_used`,
 Validation or authentication errors before approval may have no approval fields.
 An `approved` outcome describes authorization, not a successful order or fill.
 
+With `autoslice`, Kite can accept some child orders and reject others in the same
+request. `children` lists each one with its `order_id` or `error`, and `message`
+says how many Kite did not accept. The browser result shows the same details.
+`status=submitted` does not mean that Kite accepted every child order.
+
 Modification requires `order_id` and `order_type`. Supply the current order type
 when changing another field. Other omitted fields remain unchanged. Setting `validity` to `TTL` requires a positive `validity_ttl` in the same request; the duration is included in the approval details and sent to Kite.
 

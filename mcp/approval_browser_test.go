@@ -43,6 +43,7 @@ type browserApprovalFixture struct {
 	failMutations  atomic.Bool
 	blockMutations atomic.Bool
 	blockHistory   atomic.Bool
+	placeResponse  string // JSON order data; empty means one accepted order
 	historyStarted chan struct{}
 	historyStopped chan struct{}
 	started        chan struct{}
@@ -82,7 +83,11 @@ func newBrowserApprovalFixtureWithState(t *testing.T, state storage.State, metri
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 			return
 		}
-		_, _ = w.Write([]byte(`{"status":"success","data":{"order_id":"order-1"}}`))
+		data := f.placeResponse
+		if data == "" {
+			data = `{"order_id":"order-1"}`
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":` + data + `}`))
 	}, state, metricManagers...)
 	s := oauth.New(oauth.Config{State: state, Issuer: "https://mcp.example", JWTSecret: []byte(strings.Repeat("s", 32)), SessionExpiry: f.manager.SessionExpiry})
 	require.NoError(t, s.RestoreState())
@@ -658,6 +663,58 @@ func approvalObservation(t *testing.T, result *sdk.CallToolResult) map[string]an
 	require.NoError(t, json.Unmarshal(encoded, &structured))
 	require.Equal(t, data, structured, "text and structured observations must agree")
 	return data
+}
+
+func TestBrowserApprovalShowsEveryAutosliceResult(t *testing.T) {
+	const accepted, rejected = `{"order_id":"child-1"}`, `{"error":{"code":400,"error_type":"MarginException","message":"Insufficient <funds>","data":null}}`
+	for _, tc := range []struct {
+		name, children, title, message string
+		rows                           []string
+	}{
+		{"accepted", accepted + `,{"order_id":"child-2"}`, "Request sent to Kite", "", []string{
+			"<dt>Child order 1</dt><dd>Accepted: child-1</dd>", "<dt>Child order 2</dt><dd>Accepted: child-2</dd>"}},
+		{"partly rejected", accepted + "," + rejected, "Some child orders were not accepted",
+			"Kite accepted 1 of 2 child orders. Rejected: 1. Check orders and trades before placing the rest.", []string{
+				"<dt>Child order 1</dt><dd>Accepted: child-1</dd>", "<dt>Child order 2</dt><dd>Rejected: Insufficient &lt;funds&gt;</dd>"}},
+		{"all rejected", rejected + "," + rejected, "Kite rejected every child order",
+			"Kite rejected all 2 child orders. Check orders and trades before trying again.", []string{
+				"<dt>Child order 1</dt><dd>Rejected: Insufficient &lt;funds&gt;</dd>", "<dt>Child order 2</dt><dd>Rejected: Insufficient &lt;funds&gt;</dd>"}},
+		{"unconfirmed", accepted + ",{}", "Some child orders were not accepted",
+			"Kite accepted 1 of 2 child orders. Not confirmed: 1. Check orders and trades before placing the rest.", []string{
+				"<dt>Child order 1</dt><dd>Accepted: child-1</dd>", "<dt>Child order 2</dt><dd>Not confirmed</dd>"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBrowserApprovalFixture(t)
+			f.placeResponse = `{"order_id":"order-1","children":[` + tc.children + `]}`
+			cs, identity := f.connect(t, "approval-test", "Pi", "2025-11-25")
+			args := browserOrderArgs()
+			args["autoslice"] = true
+			id := browserApprovalID(t, callBrowserOrder(t, cs, args))
+			csrf := pageCSRF(t, browserPage(t, f.b, id, identity))
+			page := postBrowserDecision(f.b, id, identity, url.Values{"csrf": {csrf}, "decision": {"approve"}}, "")
+			require.Equal(t, http.StatusOK, page.Code)
+			body := page.Body.String()
+			require.Contains(t, body, tc.title)
+			for _, row := range append(tc.rows, "<dt>Order ID</dt><dd>order-1</dd>") {
+				require.Contains(t, body, row)
+			}
+			if tc.message != "" {
+				require.Contains(t, body, tc.message)
+				require.NotContains(t, body, "Kite accepted your request")
+			}
+
+			status := approvalObservation(t, callBrowserOrder(t, cs, map[string]any{"mode": "approval_status", "approval_id": id}))
+			require.Equal(t, "submitted", status["status"])
+			result := status["result"].(map[string]any)["structuredContent"].(map[string]any)
+			require.Len(t, result["children"], 2)
+			if tc.message == "" {
+				require.NotContains(t, result, "message")
+			} else {
+				require.Equal(t, tc.message, result["message"])
+			}
+			require.EqualValues(t, 1, f.calls.Load())
+		})
+	}
 }
 
 func TestBrowserApprovalSaveForLater(t *testing.T) {

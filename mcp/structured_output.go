@@ -24,6 +24,7 @@ var ordersOutputSchema = json.RawMessage(`{
 		"data":{"type":["array","null"],"items":{"type":"object"}},
 		"pagination":{"type":"object"},
 		"order_id":{"type":"string"},
+		"children":{"type":"array","items":{"type":"object"},"description":"Autoslice child orders. Each has an order_id if Kite accepted it or an error if Kite rejected it."},
 		"status":{"type":"string"},
 		"approval_method_used":{"type":"string","enum":["none","native","browser","remembered_permission"]},
 		"approval_outcome":{"type":"string"},
