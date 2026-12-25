@@ -47,7 +47,7 @@ var gttSchema = json.RawMessage(`{
 		},
 		"product": {
 			"type": "string",
-			"description": "Product type (required for place mode)",
+			"description": "Product type (required for place and modify modes)",
 			"enum": ["CNC", "NRML", "MIS", "MTF"]
 		},
 		"trigger_type": {
@@ -166,7 +166,7 @@ func (*GTTTool) Handler(manager *kc.Manager) ToolHandler {
 			})
 
 		case "modify":
-			if err := ValidateRequired(args, "trigger_id", "exchange", "tradingsymbol", "last_price", "transaction_type", "trigger_type"); err != nil {
+			if err := ValidateRequired(args, "trigger_id", "exchange", "tradingsymbol", "last_price", "transaction_type", "product", "trigger_type"); err != nil {
 				return NewToolResultError(err.Error()), nil
 			}
 			triggerID := SafeAssertInt(args["trigger_id"], 0)
@@ -204,6 +204,9 @@ func (*GTTTool) Handler(manager *kc.Manager) ToolHandler {
 }
 
 func buildGTTParams(args map[string]interface{}) (kiteconnect.GTTParams, error) {
+	if err := validateStringChoices(args, "product", "CNC", "NRML", "MIS", "MTF"); err != nil {
+		return kiteconnect.GTTParams{}, err
+	}
 	for _, field := range []string{"last_price", "trigger_value", "limit_price", "upper_trigger_value", "upper_limit_price", "lower_trigger_value", "lower_limit_price"} {
 		if err := validateNumericArgument(args, field, 0, math.MaxFloat64, false); err != nil {
 			return kiteconnect.GTTParams{}, err

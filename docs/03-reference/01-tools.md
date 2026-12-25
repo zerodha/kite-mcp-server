@@ -164,7 +164,7 @@ Manage GTT (Good Till Triggered) orders. GTT orders persist across trading sessi
 | `tradingsymbol` | string | place, modify | Trading symbol |
 | `last_price` | number | place, modify | Current price of the instrument |
 | `transaction_type` | string | place, modify | `BUY` or `SELL` |
-| `product` | string | place | **Required.** `CNC`, `NRML`, `MIS`, `MTF` |
+| `product` | string | place, modify | **Required.** `CNC`, `NRML`, `MIS`, `MTF` |
 | `trigger_type` | string | place, modify | `single` or `two-leg` |
 
 ### Single-leg parameters
