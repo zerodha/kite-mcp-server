@@ -108,6 +108,78 @@ func TestOrderModifyTTLApprovalAndRequest(t *testing.T) {
 	require.EqualValues(t, 1, mutations.Load())
 }
 
+func TestOrderModifyRejectsFieldsItCannotSend(t *testing.T) {
+	var requests, elicitations atomic.Int32
+	manager := approvalTestManager(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected Kite request", http.StatusInternalServerError)
+	})
+	cs := orderMutationSession(t, manager, &sdk.ClientOptions{ElicitationHandler: func(context.Context, *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
+		elicitations.Add(1)
+		return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	for _, tc := range []struct {
+		name, field string
+		value       any
+		message     string
+	}{
+		{"custom protection", "market_protection", 2, "parameter 'market_protection': cannot be changed in modify mode"},
+		{"automatic protection", "market_protection", -1, "parameter 'market_protection': cannot be changed in modify mode"},
+		{"disabled protection", "market_protection", 0, "parameter 'market_protection': cannot be changed in modify mode"},
+		{"cleared disclosed quantity", "disclosed_quantity", 0, "parameter 'disclosed_quantity': cannot be cleared in modify mode; omit it to leave it unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"mode": "modify", "order_id": "order-1", "order_type": "LIMIT", "price": 1500, tc.field: tc.value}
+			result, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "orders", Arguments: args})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			require.Equal(t, tc.message, result.Content[0].(*sdk.TextContent).Text)
+			require.Zero(t, elicitations.Load(), "must be rejected before asking for approval")
+			require.Zero(t, requests.Load(), "must be rejected before accessing Kite")
+		})
+	}
+}
+
+func TestOrderModifySendsOnlySuppliedDisclosedQuantity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		supplied map[string]any
+		sent     map[string][]string
+	}{
+		{"omitted", nil, map[string][]string{"order_type": {"LIMIT"}, "price": {"1500"}}},
+		{"supplied", map[string]any{"disclosed_quantity": 1}, map[string][]string{"order_type": {"LIMIT"}, "price": {"1500"}, "disclosed_quantity": {"1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mutations atomic.Int32
+			manager := approvalTestManager(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					_, err := w.Write([]byte(`{"status":"success","data":[{"order_id":"order-1","variety":"regular","order_type":"LIMIT","quantity":3,"disclosed_quantity":2}]}`))
+					require.NoError(t, err)
+					return
+				}
+				mutations.Add(1)
+				require.Equal(t, http.MethodPut, r.Method)
+				require.NoError(t, r.ParseForm())
+				require.Equal(t, tc.sent, map[string][]string(r.PostForm))
+				_, err := w.Write([]byte(`{"status":"success","data":{"order_id":"order-1"}}`))
+				require.NoError(t, err)
+			})
+			cs := orderMutationSession(t, manager, &sdk.ClientOptions{ElicitationHandler: func(context.Context, *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
+				return &sdk.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+			}})
+			args := map[string]any{"mode": "modify", "order_id": "order-1", "order_type": "LIMIT", "price": 1500}
+			for field, value := range tc.supplied {
+				args[field] = value
+			}
+			result, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "orders", Arguments: args})
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			require.EqualValues(t, 1, mutations.Load())
+		})
+	}
+}
+
 func TestGTTMutationHonorsCancellation(t *testing.T) {
 	for _, mode := range []string{"place", "modify", "delete"} {
 		for _, when := range []string{"before request", "during request"} {

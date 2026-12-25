@@ -93,7 +93,7 @@ var ordersSchema = json.RawMessage(`{
 		},
 		"disclosed_quantity": {
 			"type": "integer",
-			"description": "Quantity disclosed to the market",
+			"description": "Quantity disclosed to the market. In modify mode it must be at least 1; omit it to leave it unchanged",
 			"minimum": 0,
 			"maximum": 2147483647
 		},
@@ -116,7 +116,7 @@ var ordersSchema = json.RawMessage(`{
 		},
 		"market_protection": {
 			"type": "number",
-			"description": "Market protection percentage for MARKET and SL-M orders. 0=disabled, 1-100=custom %, -1=auto"
+			"description": "Market protection percentage for MARKET and SL-M orders (place mode only). 0=disabled, 1-100=custom %, -1=auto"
 		},
 		"autoslice": {
 			"type": "boolean",
@@ -268,6 +268,9 @@ func (*OrdersTool) Handler(manager *kc.Manager) ToolHandler {
 			if err := validateOrderIntegers(args); err != nil {
 				return NewToolResultError(err.Error()), nil
 			}
+			if err := validateOrderModification(args); err != nil {
+				return NewToolResultError(err.Error()), nil
+			}
 			variety := SafeAssertString(args["variety"], "regular")
 			orderID := SafeAssertString(args["order_id"], "")
 			// Only include fields explicitly provided by the caller.
@@ -344,6 +347,19 @@ func (*OrdersTool) Handler(manager *kc.Manager) ToolHandler {
 			return NewToolResultError("Invalid mode. Must be one of: list, history, trades, all_trades, place, modify, cancel, approval_status, permissions"), nil
 		}
 	}
+}
+
+// validateOrderModification rejects changes that would not reach Kite. Without
+// it, the user could approve a modification that is silently dropped.
+func validateOrderModification(args map[string]interface{}) error {
+	if _, exists := args["market_protection"]; exists {
+		return ValidationError{"market_protection", "cannot be changed in modify mode"}
+	}
+	// gokiteconnect omits zero values, so an explicit 0 is never sent.
+	if _, exists := args["disclosed_quantity"]; exists && SafeAssertInt(args["disclosed_quantity"], 0) == 0 {
+		return ValidationError{"disclosed_quantity", "cannot be cleared in modify mode; omit it to leave it unchanged"}
+	}
+	return nil
 }
 
 // Validate supplied integer fields before SafeAssertInt can truncate or default
