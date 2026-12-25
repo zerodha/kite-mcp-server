@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {optionContracts} from '../src/option-chain.js';
+import {PanelRequests} from '../src/requests.js';
 const rows=[
  {id:'NFO:NIFTYCE',instrument_type:'CE',strike:25000,expiry_date:'2026-10-27'},
  {id:'NFO:NIFTYPE',instrument_type:'PE',strike:25000,expiry_date:'2026-10-27'},
@@ -104,5 +105,47 @@ test('different underlying metadata or invalid option side across pages cannot p
   const chain=new HeadlessChain(null,requests);await chain.load();
   assert.equal(chain.loaded,false);assert.deepEqual(chain.strikes,[]);assert.deepEqual(chain.contracts,[]);
   assert.match(chain.message,invalidSide?/inconsistent option contract/:/instrument list changed/);
+ }
+});
+
+test('empty quote batches do not discard fresh quotes from other batches',async()=>{
+ for(const emptyIndex of [0,1]){
+  for(const textOnly of [false,true]){
+   const calls=[];
+   const requests=new PanelRequests(async({arguments:{instruments}})=>{
+    const index=calls.push(instruments)-1;
+    if(index!==emptyIndex)return {structuredContent:{data:{[instruments[0]]:{last_price:101}}}};
+    const payload={data:{},error:'No market data found',meta:{requested_count:instruments.length,returned_count:0,missing_instruments:instruments,partial:false}};
+    return textOnly?{isError:true,content:[{type:'text',text:JSON.stringify(payload)}]}:{isError:true,structuredContent:payload};
+   },()=>true,{quoteIntervalMs:0});
+   const chain=new HeadlessChain(null,requests);chain.expiry='2026-10-27';
+   chain.contracts=Array.from({length:501},(_,i)=>({...rows[0],id:'NFO:OPTION'+i,strike:25000+i}));
+   chain.quotes.set('NFO:OPTION0',{last_price:99});
+   chain.quotes.set('NFO:OPTION500',{last_price:99});
+   await chain.refresh();
+   assert.deepEqual(calls.map(batch=>batch.length),[500,1]);
+   assert.deepEqual([...chain.quotes.entries()],[[calls[1-emptyIndex][0],{instrument:calls[1-emptyIndex][0],last_price:101}]]);
+   assert.match(chain.quoteMessage,/1\/501 contracts.*500 quotes unavailable/);
+  }
+ }
+});
+test('a failed quote batch still retains the previous snapshot',async()=>{
+ for(const failure of ['tool','incomplete','transport','all-missing']){
+  let count=0;
+  const requests=new PanelRequests(async({arguments:{instruments}})=>{
+   count++;
+   if(failure==='all-missing'||(failure==='incomplete'&&count===2))return {isError:true,structuredContent:{
+    data:{},error:'No market data found',meta:{requested_count:instruments.length,returned_count:0,
+    missing_instruments:failure==='incomplete'?[]:instruments,partial:false},
+   }};
+   if(count===1)return {structuredContent:{data:{[instruments[0]]:{last_price:101}}}};
+   if(failure==='transport')throw new Error('Network disconnected');
+   return {isError:true,content:[{type:'text',text:'Upstream unavailable'}]};
+  },()=>true,{quoteIntervalMs:0});
+  const chain=new HeadlessChain(null,requests);chain.expiry='2026-10-27';
+  chain.contracts=Array.from({length:501},(_,i)=>({...rows[0],id:'NFO:OPTION'+i,strike:25000+i}));
+  chain.quotes.set('NFO:OPTION0',{last_price:99});await chain.refresh();
+  assert.equal(count,2);assert.equal(chain.quotes.get('NFO:OPTION0').last_price,99);
+  assert.match(chain.quoteMessage,/last successful update/);
  }
 });
