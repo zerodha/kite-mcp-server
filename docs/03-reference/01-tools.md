@@ -117,7 +117,7 @@ GTT and Alerts/ATO mutations use separate tools and are outside this approval ga
 | `from` | integer | list, all_trades | Pagination start index (0-based) |
 | `limit` | integer | list, all_trades | Page size: 1-500, default 100 |
 
-For placement and modification, supplied `quantity`, `validity_ttl`, `iceberg_legs`, and `iceberg_quantity` values must be integers from 1 to 2147483647, inclusive. `disclosed_quantity` accepts integers from 0 to 2147483647, inclusive. Fractions, strings, null, and values outside these ranges are rejected before any Kite API request.
+For placement and modification, supplied `quantity`, `validity_ttl`, `iceberg_legs`, and `iceberg_quantity` values must be integers from 1 to 2147483647, inclusive. `disclosed_quantity` accepts integers from 0 to 2147483647, inclusive, for placement and from 1 for modification. Fractions, strings, null, and values outside these ranges are rejected before any Kite API request.
 
 A browser review returns `status=approval_required`, `approval_url`,
 `approval_id`, and `expires_at`. No order has been submitted at that point.
@@ -138,7 +138,7 @@ Validation or authentication errors before approval may have no approval fields.
 An `approved` outcome describes authorization, not a successful order or fill.
 
 Modification requires `order_id` and `order_type`. Supply the current order type
-when changing another field. Other omitted fields remain unchanged. Setting `validity` to `TTL` requires a positive `validity_ttl` in the same request; the duration is included in the approval details and sent to Kite.
+when changing another field. Other omitted fields remain unchanged. A modification that supplies `market_protection` or sets `disclosed_quantity` to `0` is rejected before approval, because Kite would not receive the change. Setting `validity` to `TTL` requires a positive `validity_ttl` in the same request; the duration is included in the approval details and sent to Kite.
 
 
 ---
