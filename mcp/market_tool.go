@@ -494,11 +494,29 @@ func handleMarketSearch(ctx context.Context, handler *BaseToolHandler, manager *
 		manager.Metrics().IncrementDailyWithLabels("instruments_search_results", map[string]string{
 			"mode":      searchMode,
 			"verbosity": verbosity,
-			"count":     fmt.Sprintf("%d", len(out)),
+			"count":     searchCountBucket(len(out)),
 		})
 	}
 
 	return marshalMarketResponse(handler, responseData, "market_search")
+}
+
+// searchCountBucket collapses exact result counts into a fixed label set so
+// the instruments_search_results metric cannot mint a new time series per
+// distinct count.
+func searchCountBucket(n int) string {
+	switch {
+	case n <= 0:
+		return "0"
+	case n == 1:
+		return "1"
+	case n <= 10:
+		return "2-10"
+	case n <= 50:
+		return "11-50"
+	default:
+		return "51+"
+	}
 }
 
 func marketSearchCompactResult(instrument instruments.Instrument) map[string]interface{} {
