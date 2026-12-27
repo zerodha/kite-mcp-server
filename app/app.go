@@ -118,11 +118,14 @@ func (app *App) LoadConfig() error {
 	if app.Config.AppHost == "" {
 		app.Config.AppHost = DefaultHost
 	}
+	if port, err := strconv.Atoi(app.Config.AppPort); err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("APP_PORT must be an integer between 1 and 65535 (got %q)", app.Config.AppPort)
+	}
 	if app.Config.KiteAPIKey == "" || app.Config.KiteAPISecret == "" {
 		return fmt.Errorf("KITE_API_KEY or KITE_API_SECRET is missing")
 	}
-	if len(app.Config.JWTSecret) < 32 {
-		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(app.Config.JWTSecret))
+	if trimmed := len(strings.TrimSpace(app.Config.JWTSecret)); trimmed < 32 {
+		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", trimmed)
 	}
 	// Default OAuth issuer to local URL if not set
 	if app.Config.OAuthIssuer == "" {
@@ -158,6 +161,25 @@ func (app *App) LoadConfig() error {
 	for _, cidr := range app.Config.TrustedProxyCIDRs {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			return fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: %w", cidr, err)
+		}
+	}
+	if app.Config.KiteTradeAPIBaseURI != "" {
+		baseURI, err := url.Parse(app.Config.KiteTradeAPIBaseURI)
+		if err != nil || baseURI.Hostname() == "" || baseURI.User != nil {
+			return fmt.Errorf("KITE_TRADE_API_BASE_URI must be a valid URL without credentials")
+		}
+		host := baseURI.Hostname()
+		loopback := strings.EqualFold(host, "localhost")
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil && ip.IsLoopback() {
+			loopback = true
+		}
+		if baseURI.Scheme != "https" && !(baseURI.Scheme == "http" && loopback) {
+			return fmt.Errorf("KITE_TRADE_API_BASE_URI must use HTTPS (HTTP is allowed only for loopback hosts)")
+		}
+	}
+	if p := app.Config.AdminSecretPath; p != "" {
+		if strings.TrimSpace(p) != p || strings.ContainsAny(p, "/?#") || strings.Contains(p, "..") {
+			return fmt.Errorf("ADMIN_ENDPOINT_SECRET_PATH must be a single non-empty path segment without '/', '?', '#', or '..'")
 		}
 	}
 	return nil
