@@ -63,17 +63,31 @@ func (m *RateLimiter) clientIP(r *http.Request) string {
 	if err != nil || !m.isTrustedProxy(peer) {
 		return ip
 	}
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	peer = peer.Unmap()
+	// Join every XFF header line in order: Header.Get returns only the
+	// first, letting a client-supplied first line shadow the proxy-appended
+	// real peer. Stop at the first non-empty hop that fails to parse
+	// instead of continuing into client-controlled entries to its left.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
 		candidate := strings.TrimSpace(hops[i])
-		if parsed, err := netip.ParseAddr(candidate); err == nil && !m.isTrustedProxy(parsed) {
+		if candidate == "" {
+			continue
+		}
+		parsed, err := netip.ParseAddr(candidate)
+		if err != nil {
+			return peer.String()
+		}
+		parsed = parsed.Unmap()
+		if !m.isTrustedProxy(parsed) {
 			return parsed.String()
 		}
 	}
-	return ip
+	return peer.String()
 }
 
 func (m *RateLimiter) isTrustedProxy(peer netip.Addr) bool {
+	peer = peer.Unmap()
 	for _, prefix := range m.trustedProxies {
 		if prefix.Contains(peer) {
 			return true
