@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,25 @@ var (
 )
 
 func initLogger() *slog.Logger { return configuredLogger(os.Stderr) }
+
+// warnIfAuditSuppressed says so at startup when LOG_LEVEL would drop every audit event.
+//
+// Audit records are written at info level (internal/audit.Record). A deployment that sets
+// LOG_LEVEL=warn or error to quieten its logs therefore loses every security and trading
+// lifecycle record, silently. This makes that visible once, at the level the operator reads.
+func warnIfAuditSuppressed(logger *slog.Logger) {
+	ctx := context.Background()
+	if logger.Enabled(ctx, slog.LevelInfo) {
+		return
+	}
+	level := slog.LevelWarn
+	if !logger.Enabled(ctx, level) {
+		level = slog.LevelError
+	}
+	logger.Log(ctx, level, "Audit events are suppressed by LOG_LEVEL",
+		"detail", "audit events are written at info level, so none reach stderr at this level",
+		"fix", "set LOG_LEVEL=info or debug to keep audit events")
+}
 
 func configuredLogger(output io.Writer) *slog.Logger {
 	// Default to INFO level, can be overridden by LOG_LEVEL env var
@@ -58,6 +78,7 @@ func main() {
 
 	// Initialize logger
 	logger := initLogger()
+	warnIfAuditSuppressed(logger)
 
 	// Create a new application instance
 	application := app.NewApp(logger)
