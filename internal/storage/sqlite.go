@@ -168,7 +168,7 @@ func (s *SQLite) fail(err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failed == nil {
-		s.failed = fmt.Errorf("%w: %v", ErrUnavailable, err)
+		s.failed = fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return s.failed
 }

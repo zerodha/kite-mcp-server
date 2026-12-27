@@ -456,12 +456,23 @@ func (app *App) startServer(srv *http.Server, mcpServer *mcpsdk.Server, url stri
 	)
 	mux := app.setupMux()
 	mux.Handle("/mcp", validateMCPOrigin(app.Config.OAuthIssuer, app.oauthServer.Middleware(http.HandlerFunc(streamable.ServeHTTP))))
-	srv.Handler = securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if storage.Check(app.state) != nil {
+	srv.Handler = securityHeaders(storageGate(app.state, mux))
+	return app.serveHTTPServer(srv)
+}
+
+// storageGate fails closed while the state store is unavailable, except for
+// the secret-gated admin/metrics routes: operators need those metrics
+// precisely to diagnose a storage outage.
+func storageGate(state storage.State, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, metrics.AdminPathPrefix) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if storage.Check(state) != nil {
 			http.Error(w, "Storage unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		mux.ServeHTTP(w, r)
-	}))
-	return app.serveHTTPServer(srv)
+		next.ServeHTTP(w, r)
+	})
 }
