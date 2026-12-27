@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-//go:generate go run github.com/oddship/moat@latest build ../docs ./docs-site
+//go:generate go run github.com/oddship/moat@v0.8.1 build ../docs ./docs-site
 
 //go:embed all:docs-site
 var docsSiteFS embed.FS
