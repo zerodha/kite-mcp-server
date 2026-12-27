@@ -30,3 +30,42 @@ func TestConfiguredLoggerPreservesTextDefault(t *testing.T) {
 	require.Contains(t, output.String(), "version=test")
 	require.False(t, strings.HasPrefix(output.String(), "{"))
 }
+
+// LOG_LEVEL=warn and error drop every audit event, so the server has to say so at startup.
+func TestAuditSuppressionIsAnnouncedAtWarn(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "")
+	t.Setenv("LOG_LEVEL", "warn")
+	var output bytes.Buffer
+	warnIfAuditSuppressed(configuredLogger(&output))
+	require.Contains(t, output.String(), "Audit events are suppressed by LOG_LEVEL")
+	require.Contains(t, output.String(), "level=WARN")
+}
+
+func TestAuditSuppressionIsAnnouncedAtError(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "")
+	t.Setenv("LOG_LEVEL", "error")
+	var output bytes.Buffer
+	warnIfAuditSuppressed(configuredLogger(&output))
+	require.Contains(t, output.String(), "Audit events are suppressed by LOG_LEVEL")
+	require.Contains(t, output.String(), "level=ERROR")
+}
+
+func TestAuditSuppressionIsNotAnnouncedAtInfoOrBelow(t *testing.T) {
+	for _, level := range []string{"", "debug", "info"} {
+		t.Setenv("LOG_FORMAT", "")
+		t.Setenv("LOG_LEVEL", level)
+		var output bytes.Buffer
+		warnIfAuditSuppressed(configuredLogger(&output))
+		require.Empty(t, output.String(), "LOG_LEVEL=%q", level)
+	}
+}
+
+func TestAuditSuppressionIsAnnouncedInJSONFormat(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "json")
+	t.Setenv("LOG_LEVEL", "warn")
+	var output bytes.Buffer
+	warnIfAuditSuppressed(configuredLogger(&output))
+	var record map[string]any
+	require.NoError(t, json.Unmarshal(output.Bytes(), &record))
+	require.Equal(t, "Audit events are suppressed by LOG_LEVEL", record["msg"])
+}
