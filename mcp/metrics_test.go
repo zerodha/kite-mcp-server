@@ -117,7 +117,7 @@ func TestMetricLabelNormalization(t *testing.T) {
 	for _, tc := range []struct{ tool, mode string }{
 		{"portfolio", "holdings"}, {"portfolio", "margins"}, {"market", "option_chain"}, {"market", "historical"},
 		{"orders", "approval_status"}, {"orders", "permissions"}, {"session", "logout"}, {"alerts", "create"},
-		{"gtt", "modify"}, {"mutual_funds", "holdings"},
+		{"gtt", "modify"}, {"mutual_funds", "holdings"}, {"mutual_funds", "nav"},
 	} {
 		req := &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{Name: tc.tool, Arguments: json.RawMessage(`{"mode":"` + tc.mode + `"}`)}}
 		name, label, tracked := metricOperation("tools/call", req)

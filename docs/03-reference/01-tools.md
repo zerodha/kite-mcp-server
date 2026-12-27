@@ -17,7 +17,7 @@ and `mode`; you do not need to write tool calls yourself.
 | [gtt](#gtt) | Persistent price triggers and their orders |
 | [market](#market) | Quotes, historical candles, instrument search, and option chains |
 | [alerts](#alerts) | Price alerts and alert-to-order baskets |
-| [mutual_funds](#mutual-funds) | Coin holdings |
+| [mutual_funds](#mutual-funds) | Coin holdings and latest NAV lookup |
 | [session](#session) | Authentication status and logout |
 | [help](#help) | Bundled workflows and troubleshooting |
 | [open_kite_view](#open-kite-view) | Interactive views in clients that support MCP Apps |
@@ -396,12 +396,16 @@ Retrieve mutual fund data from Coin.
 | Mode | Description |
 |------|-------------|
 | `holdings` | All mutual fund holdings |
+| `nav` | Latest available NAV for a mutual fund by ISIN, including funds not held |
 
 ### Parameters
 
 | Parameter | Type | Modes | Description |
 |-----------|------|-------|-------------|
 | `mode` | string | all | **Required.** Operation mode |
+| `isin` | string | nav | **Required.** Mutual fund ISIN (12 characters) |
+
+Pass the desired fund’s ISIN to `mutual_funds({"mode":"nav","isin":"<fund-ISIN>"})`. This looks up the ISIN in the Kite mutual fund instrument master, not the user's holdings. An authenticated Kite session is still required. It returns `isin`, `scheme`, `plan`, `option`, `nav`, `valuation_date` (YYYY-MM-DD), and `status`. `available` means both NAV and its date are present; `missing_data` means the fund is known but its valuation is incomplete (missing fields are null), and `not_found` means the fund was not in the instrument master. The valuation date is the date published by Kite, not the request date. This mode supports the latest available NAV only; additional arguments such as a historical date are rejected.
 
 ---
 

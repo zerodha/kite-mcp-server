@@ -42,6 +42,12 @@ func validateStructuredOutput(t *testing.T, tool *sdk.Tool, result *sdk.CallTool
 func TestStructuredOutputsOnWire(t *testing.T) {
 	manager := readContractManager(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodGet, r.Method)
+		if r.URL.Path == "/mf/instruments" {
+			w.Header().Set("Content-Type", "text/csv")
+			_, err := io.WriteString(w, mfNAVFixture)
+			require.NoError(t, err)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		data, ok := map[string]string{
 			"/user/profile":               `{"user_id":"test-user","user_name":"Test User"}`,
@@ -113,6 +119,7 @@ func TestStructuredOutputsOnWire(t *testing.T) {
 				{"alerts", map[string]any{"mode": "get"}},
 				{"alerts", map[string]any{"mode": "get", "uuids": []string{"alert-1"}, "history": true}},
 				{"mutual_funds", map[string]any{"mode": "holdings"}},
+				{"mutual_funds", map[string]any{"mode": "nav", "isin": "INF000A00001"}},
 				{"session", map[string]any{"mode": "status"}},
 				{"help", map[string]any{"key": "/orders"}},
 			} {
