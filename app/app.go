@@ -156,8 +156,12 @@ func (app *App) LoadConfig() error {
 		return fmt.Errorf("MCP_SESSION_TIMEOUT must be greater than zero")
 	}
 	for _, cidr := range app.Config.TrustedProxyCIDRs {
-		if _, err := netip.ParsePrefix(cidr); err != nil {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
 			return fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: %w", cidr, err)
+		}
+		if prefix.Bits() == 0 {
+			return fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: prefix must not match all addresses", cidr)
 		}
 	}
 	return nil

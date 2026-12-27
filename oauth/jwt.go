@@ -680,10 +680,22 @@ func (s *Server) ClientIP(r *http.Request) string {
 	if !s.isTrustedProxy(peer) {
 		return peer.String()
 	}
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	peer = peer.Unmap()
+	// Join every XFF header line in order (Header.Get returns only the
+	// first) and stop at the first non-empty hop that fails to parse,
+	// instead of continuing into client-controlled entries to its left.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
-		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err == nil && !s.isTrustedProxy(hop) {
+		candidate := strings.TrimSpace(hops[i])
+		if candidate == "" {
+			continue
+		}
+		hop, err := netip.ParseAddr(candidate)
+		if err != nil {
+			return peer.String()
+		}
+		hop = hop.Unmap()
+		if !s.isTrustedProxy(hop) {
 			return hop.String()
 		}
 	}
@@ -700,6 +712,7 @@ func parseRemoteAddr(value string) (netip.Addr, bool) {
 }
 
 func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
 	for _, prefix := range s.trustedProxies {
 		if prefix.Contains(addr) {
 			return true
