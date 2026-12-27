@@ -135,7 +135,7 @@ Kite MCP exposes 7 grouped account/market tools and a workflow help tool:
 - `gtt` - GTT listing, create, modify, delete
 - `market` - Quote, LTP, OHLC, historical data, instrument search
 - `alerts` - Alert listing, create, modify, delete
-- `mutual_funds` - Mutual fund holdings
+- `mutual_funds` - Mutual fund holdings and latest NAV by ISIN
 - `session` - Session status and logout
 - `help` - Embedded workflow tree, e.g. `{"key":"/orders/reconcile"}`; replaced by native Skills discovery for clients advertising Skills support
 

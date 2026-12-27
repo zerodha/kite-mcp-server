@@ -66,8 +66,19 @@ var alertsOutputSchema = json.RawMessage(`{
 }`)
 
 var mutualFundsOutputSchema = json.RawMessage(`{
-	"type":"object","required":["data"],
-	"properties":{"data":{"type":["array","null"],"items":{"type":"object"}}}
+	"type":"object",
+	"description":"Wrapped holdings list or latest NAV lookup by ISIN. A NAV result with missing_data or not_found is not a complete valuation.",
+	"properties":{
+		"data":{"type":["array","null"],"items":{"type":"object"}},
+		"isin":{"type":"string"},
+		"status":{"type":"string","enum":["available","missing_data","not_found"]},
+		"scheme":{"type":["string","null"]},
+		"plan":{"type":["string","null"]},
+		"option":{"type":["string","null"]},
+		"nav":{"type":["number","null"]},
+		"valuation_date":{"type":["string","null"]}
+	},
+	"anyOf":[{"required":["data"]},{"required":["isin","status","scheme","plan","option","nav","valuation_date"]}]
 }`)
 
 var sessionOutputSchema = json.RawMessage(`{
