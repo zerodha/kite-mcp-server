@@ -412,10 +412,11 @@ const (
 	authCodeCleanupInterval = time.Minute
 )
 
-// cleanupAuthCodesLocked lazily expires abandoned codes without a background
-// goroutine. Throttling keeps invalid token requests from repeatedly scanning
-// the entire store. Callers must hold s.mu.
-func (s *Server) cleanupAuthCodesLocked(now time.Time) error {
+// takeExpiredAuthCodesLocked lazily expires abandoned codes without a
+// background goroutine. Throttling keeps invalid token requests from repeatedly
+// scanning the entire store. Callers must hold s.mu and apply the returned
+// changes after releasing it.
+func (s *Server) takeExpiredAuthCodesLocked(now time.Time) []storage.Change {
 	if !s.lastAuthCodeCleanup.IsZero() && now.Sub(s.lastAuthCodeCleanup) < authCodeCleanupInterval {
 		return nil
 	}
@@ -425,32 +426,45 @@ func (s *Server) cleanupAuthCodesLocked(now time.Time) error {
 			changes = append(changes, storage.Change{Bucket: "auth_codes", Key: code})
 		}
 	}
-	if s.config.State != nil && len(changes) > 0 {
-		if err := s.config.State.Apply(changes...); err != nil {
-			return err
-		}
-	}
 	for _, change := range changes {
 		s.authCodes.Delete(change.Key)
 	}
 	s.lastAuthCodeCleanup = now
-	return nil
+	return changes
+}
+
+// applyAuthCodeChanges commits auth-code store changes without holding s.mu so
+// slow storage IO cannot block unrelated auth requests.
+func (s *Server) applyAuthCodeChanges(changes []storage.Change) error {
+	if s.config.State == nil || len(changes) == 0 {
+		return nil
+	}
+	return s.config.State.Apply(changes...)
+}
+
+func (s *Server) discardAuthCode(code string, value *AuthCode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.authCodes.Lookup(code); ok && current == value {
+		s.authCodes.Delete(code)
+	}
 }
 
 // CreateAuthCode creates an authorization code after successful Kite login.
 func (s *Server) CreateAuthCode(clientID, redirectURI, kiteUserID, sessionID, pkceChallenge string) (string, error) {
-	code := generateSecureToken(32)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
 	if err := storage.Check(s.config.State); err != nil {
 		return "", err
 	}
-	if err := s.cleanupAuthCodesLocked(now); err != nil {
-		return "", err
-	}
+	code := generateSecureToken(32)
+	now := time.Now()
+
+	s.mu.Lock()
+	changes := s.takeExpiredAuthCodesLocked(now)
 	if s.authCodes.Len() >= maxPendingAuthCodes {
+		s.mu.Unlock()
+		if err := s.applyAuthCodeChanges(changes); err != nil {
+			return "", err
+		}
 		return "", errors.New("too many pending authorization codes; please try again later")
 	}
 
@@ -463,10 +477,19 @@ func (s *Server) CreateAuthCode(clientID, redirectURI, kiteUserID, sessionID, pk
 		ExpiresAt:   now.Add(s.config.AuthCodeTTL),
 		PKCEHash:    pkceChallenge,
 	}
-	if err := storage.Put(s.config.State, "auth_codes", code, value); err != nil {
+	// Reserve the slot in memory before releasing the lock so concurrent
+	// creates cannot exceed the capacity limit while storage is written.
+	s.authCodes.Set(code, value)
+	s.mu.Unlock()
+
+	if err := s.applyAuthCodeChanges(changes); err != nil {
+		s.discardAuthCode(code, value)
 		return "", err
 	}
-	s.authCodes.Set(code, value)
+	if err := storage.Put(s.config.State, "auth_codes", code, value); err != nil {
+		s.discardAuthCode(code, value)
+		return "", err
+	}
 
 	return code, nil
 }
@@ -527,27 +550,30 @@ func (s *Server) ExchangeCode(req *TokenRequest) (accessToken string, err error)
 	if err := s.ValidateResource(req.Resource); err != nil {
 		return "", err
 	}
-	s.mu.Lock()
 	if err := storage.Check(s.config.State); err != nil {
-		s.mu.Unlock()
 		return "", err
 	}
-	if err := s.cleanupAuthCodesLocked(time.Now()); err != nil {
-		s.mu.Unlock()
+
+	s.mu.Lock()
+	changes := s.takeExpiredAuthCodesLocked(time.Now())
+	s.mu.Unlock()
+	if err := s.applyAuthCodeChanges(changes); err != nil {
 		return "", err
 	}
+
+	// Tombstone the code under the lock so concurrent exchanges cannot both
+	// succeed; persistent deletion happens outside the lock.
+	s.mu.Lock()
 	authCode, ok := s.authCodes.Lookup(req.Code)
 	if ok {
-		if err := storage.Delete(s.config.State, "auth_codes", req.Code); err != nil {
-			s.mu.Unlock()
-			return "", err
-		}
-		s.authCodes.Delete(req.Code) // One-time use
+		s.authCodes.Delete(req.Code)
 	}
 	s.mu.Unlock()
-
 	if !ok {
 		return "", errors.New("invalid authorization code")
+	}
+	if err := storage.Delete(s.config.State, "auth_codes", req.Code); err != nil {
+		return "", err
 	}
 
 	// Validate expiration
