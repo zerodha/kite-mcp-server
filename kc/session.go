@@ -24,6 +24,9 @@ const (
 	maxPendingReviewAuthorizations = 1024
 	maxPendingReviewsPerOwner      = 8
 	maxPendingReviewsPerAccount    = 32
+	// Quotas on the shared unauthenticated pool, per client and per address.
+	maxPendingAuthPerClient = 100
+	maxPendingAuthPerIP     = 200
 
 	// Error messages
 	errSessionNotFound        = "session ID not found"
@@ -33,6 +36,13 @@ const (
 
 // ErrPendingAuthorizationLimit means all pending OAuth flow slots are occupied.
 var ErrPendingAuthorizationLimit = errors.New("too many pending authorizations")
+
+// PendingAdmission is implemented by pending authorization data that can name who is asking. The
+// unauthenticated pool then holds a small quota per client and per address, so one client or one
+// address cannot fill it and shut every other flow out.
+type PendingAdmission interface {
+	AdmissionKeys() (clientID, address string)
+}
 
 // ReviewAuthorization identifies a short-lived proof for an existing grant.
 // Browser proofs are admitted only after matching-account sign-in succeeds.
@@ -151,6 +161,33 @@ func (sm *SessionManager) GeneratePendingAuthorization(initialData any) (string,
 			sm.pendingReviews.Set(id, sm.sessions.Get(id).ExpiresAt)
 		}
 		return id, err
+	}
+	if admission, ok := initialData.(PendingAdmission); ok {
+		if clientID, address := admission.AdmissionKeys(); clientID != "" || address != "" {
+			// Counted at admission rather than kept in running counters, so no removal path
+			// (consent, consumption, cleanup, termination) can leave a quota miscounted.
+			byClient, byAddress := 0, 0
+			for id := range sm.pendingAuth.All() {
+				session := sm.sessions.Get(id)
+				if session == nil || !now.Before(session.ExpiresAt) {
+					continue // abandoned flows are reclaimed by the cleanup below, not counted here
+				}
+				pending, ok := session.OAuthData.(PendingAdmission)
+				if !ok {
+					continue
+				}
+				otherClient, otherAddress := pending.AdmissionKeys()
+				if clientID != "" && otherClient == clientID {
+					byClient++
+				}
+				if address != "" && otherAddress == address {
+					byAddress++
+				}
+			}
+			if byClient >= maxPendingAuthPerClient || byAddress >= maxPendingAuthPerIP {
+				return "", ErrPendingAuthorizationLimit
+			}
+		}
 	}
 	if sm.pendingAuth.Len() >= maxPendingAuthorizations && !now.Before(sm.nextAuthExpiry) {
 		if _, err := sm.cleanupExpiredLocked(now, true); err != nil {

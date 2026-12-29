@@ -715,3 +715,68 @@ func TestReviewAdmissionLimitsAccountAcrossGrants(t *testing.T) {
 		t.Fatal("unrelated account blocked", err)
 	}
 }
+
+// admissionFixture is pending authorization data that names who is asking.
+type admissionFixture struct {
+	clientID string
+	address  string
+}
+
+func (a admissionFixture) AdmissionKeys() (string, string) { return a.clientID, a.address }
+
+func TestPendingAuthorizationHoldsAQuotaPerClient(t *testing.T) {
+	manager := NewSessionManager(testLogger())
+
+	for i := range maxPendingAuthPerClient {
+		if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-a"}); err != nil {
+			t.Fatalf("admission %d: %v", i, err)
+		}
+	}
+	if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-a"}); !errors.Is(err, ErrPendingAuthorizationLimit) {
+		t.Fatalf("expected the client quota to refuse the 101st flow, got %v", err)
+	}
+	// The shared pool is nearly empty, so another client is admitted.
+	if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-b"}); err != nil {
+		t.Fatalf("a different client should be admitted: %v", err)
+	}
+}
+
+func TestPendingAuthorizationHoldsAQuotaPerAddress(t *testing.T) {
+	manager := NewSessionManager(testLogger())
+
+	for i := range maxPendingAuthPerIP {
+		// A fresh client each time, so only the address quota can refuse.
+		admission := admissionFixture{clientID: fmt.Sprintf("client-%d", i), address: "203.0.113.7"}
+		if _, err := manager.GeneratePendingAuthorization(admission); err != nil {
+			t.Fatalf("admission %d: %v", i, err)
+		}
+	}
+	if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-new", address: "203.0.113.7"}); !errors.Is(err, ErrPendingAuthorizationLimit) {
+		t.Fatalf("expected the address quota to refuse, got %v", err)
+	}
+	if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-new", address: "203.0.113.8"}); err != nil {
+		t.Fatalf("another address should be admitted: %v", err)
+	}
+}
+
+func TestExpiredPendingAuthorizationHoldsNoQuota(t *testing.T) {
+	manager := NewSessionManager(testLogger())
+
+	for range maxPendingAuthPerClient {
+		if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-a"}); err != nil {
+			t.Fatalf("admission: %v", err)
+		}
+	}
+	manager.mu.Lock()
+	for id := range manager.pendingAuth.All() {
+		if session := manager.sessions.Get(id); session != nil {
+			session.ExpiresAt = time.Now().Add(-time.Minute)
+		}
+	}
+	manager.mu.Unlock()
+
+	// Abandoned flows give their quota back without waiting for the cleanup pass.
+	if _, err := manager.GeneratePendingAuthorization(admissionFixture{clientID: "client-a"}); err != nil {
+		t.Fatalf("an expired flow should not hold the quota: %v", err)
+	}
+}
