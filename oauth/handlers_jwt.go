@@ -105,12 +105,17 @@ type pendingAuth struct {
 	State         string
 	CodeChallenge string
 	Scope         string
+	IP            string
 	mu            sync.Mutex
 	csrf          string
 	browserState  string
 	approved      bool
 	consumed      bool
 }
+
+// AdmissionKeys names the client and the address a pending flow came from, so the unauthenticated
+// pool can hold a small quota per client and per address.
+func (p *pendingAuth) AdmissionKeys() (string, string) { return p.ClientID, p.IP }
 
 // HandleAuthorize handles GET /authorize
 func (h *Handlers) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +161,7 @@ func (h *Handlers) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		State:         req.State,
 		CodeChallenge: req.CodeChallenge,
 		Scope:         req.Scope,
+		IP:            h.server.ClientIP(r),
 		csrf:          generateSecureToken(32),
 	}
 
